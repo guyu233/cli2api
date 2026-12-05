@@ -14,6 +14,11 @@ import (
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.draining() && !isLivenessPath(r.URL.Path) {
+			w.Header().Set("Connection", "close")
+			writeErr(w, http.StatusServiceUnavailable, "service_draining", "Service is shutting down")
+			return
+		}
 		if isOpenAIEndpoint(r.URL.Path) {
 			// Allocate the request ID before authentication, maintenance and
 			// parsing so every rejection (401, 503, bad body) can be correlated.
@@ -63,6 +68,12 @@ func isOpenAIEndpoint(path string) bool {
 	default:
 		return false
 	}
+}
+
+// isLivenessPath keeps probes usable while the process drains; everything else
+// is new work and gets a clean 503 instead of a connection reset.
+func isLivenessPath(path string) bool {
+	return path == endpoint.HealthPath || path == endpoint.ReadyPath
 }
 
 // setUISecurityHeaders applies browser-facing hardening to the authenticated
