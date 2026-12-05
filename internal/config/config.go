@@ -52,12 +52,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	port := 3010
-	if v := strings.TrimSpace(os.Getenv("PORT")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			port = n
-		}
-	}
+	port := parsePort(os.Getenv("PORT"), 3010)
 	home := strings.TrimSpace(os.Getenv("QODER_HOME"))
 	if home == "" {
 		home = "/root/.qoder"
@@ -66,12 +61,7 @@ func Load() (Config, error) {
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	workerBasePort := 32100
-	if v := strings.TrimSpace(os.Getenv("QODER_WORKER_BASE_PORT")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			workerBasePort = n
-		}
-	}
+	workerBasePort := parsePort(os.Getenv("QODER_WORKER_BASE_PORT"), 32100)
 	maxRetryAccounts := 4
 	if v := strings.TrimSpace(os.Getenv("QODER_MAX_RETRY_ACCOUNTS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -167,4 +157,19 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// parsePort validates a numeric network port. An empty, non-numeric, or
+// out-of-range value falls back to the default instead of reaching the socket
+// bind with a cryptic OS error.
+func parsePort(raw string, fallback int) int {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n <= 0 || n > 65535 {
+		return fallback
+	}
+	return n
 }

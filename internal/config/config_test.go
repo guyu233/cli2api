@@ -70,3 +70,26 @@ func TestLoadRetryAccountBudget(t *testing.T) {
 		t.Fatalf("max retry accounts = %d", cfg.MaxRetryAccounts)
 	}
 }
+
+func TestLoadFallsBackForOutOfRangePort(t *testing.T) {
+	t.Setenv("PORT", "70000")
+	t.Setenv("QODER_WORKER_BASE_PORT", "-3")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Port != 3010 || cfg.WorkerBasePort != 32100 {
+		t.Fatalf("ports = %d/%d, want defaults 3010/32100", cfg.Port, cfg.WorkerBasePort)
+	}
+}
+
+func TestLoadAcceptsValidPort(t *testing.T) {
+	t.Setenv("PORT", "4000")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Port != 4000 {
+		t.Fatalf("port = %d", cfg.Port)
+	}
+}
