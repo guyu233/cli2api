@@ -282,6 +282,11 @@ func NewChatRequest(ctx context.Context, workerURL, accountID, requestID, worker
 	return httpReq, nil
 }
 
+// adminResponseMaxBytes bounds the body read from a local worker admin
+// endpoint. These responses are small login/status JSON; the cap keeps a
+// misbehaving worker from pinning the proxy on an unbounded read.
+const adminResponseMaxBytes = 4 << 20
+
 func (c WorkerClient) Admin(ctx context.Context, workerURL, method, path, contentType string, body []byte) (status int, header http.Header, responseBody []byte, err error) {
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(workerURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
@@ -296,7 +301,7 @@ func (c WorkerClient) Admin(ctx context.Context, workerURL, method, path, conten
 		return 0, nil, nil, TransportError{Err: err}
 	}
 	defer resp.Body.Close()
-	responseBody, _ = io.ReadAll(resp.Body)
+	responseBody, _ = io.ReadAll(io.LimitReader(resp.Body, adminResponseMaxBytes))
 	return resp.StatusCode, resp.Header.Clone(), responseBody, nil
 }
 
