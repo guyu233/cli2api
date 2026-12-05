@@ -2,6 +2,7 @@ package executor
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -135,12 +136,12 @@ func parseRetryAfterValue(raw string, now time.Time) time.Duration {
 	}
 	if value, err := strconv.ParseFloat(text, 64); err == nil && value > 0 {
 		if value >= 1e12 && value < 1e14 {
-			return time.Unix(0, int64(value)*int64(time.Millisecond)).Sub(now)
+			return clampRetryAfter(time.UnixMilli(int64(value)).Sub(now))
 		}
 		if value >= 1e9 && value < 1e11 {
-			return time.Unix(int64(value), 0).Sub(now)
+			return clampRetryAfter(time.Unix(int64(value), 0).Sub(now))
 		}
-		return time.Duration(value * float64(time.Second))
+		return clampRetryAfterSeconds(value)
 	}
 	if parsed, err := http.ParseTime(text); err == nil {
 		return parsed.Sub(now)
@@ -159,6 +160,19 @@ func clampRetryAfter(value time.Duration) time.Duration {
 		return maxRetryAfter
 	}
 	return value
+}
+
+// clampRetryAfterSeconds bounds a wait expressed in seconds before it is
+// converted to a Duration. Without this ceiling an oversized numeric
+// Retry-After could overflow int64 nanoseconds and wrap to an arbitrary value.
+func clampRetryAfterSeconds(seconds float64) time.Duration {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 {
+		return 0
+	}
+	if seconds > maxRetryAfter.Seconds() {
+		return maxRetryAfter
+	}
+	return time.Duration(seconds * float64(time.Second))
 }
 
 func retryAfterFromBody(body string, now time.Time) time.Duration {

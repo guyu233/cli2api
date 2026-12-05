@@ -264,6 +264,29 @@ func TestParseRetryAfterSupportsUnixSecondsAndMilliseconds(t *testing.T) {
 	}
 }
 
+func TestParseRetryAfterBoundsOversizedNumeric(t *testing.T) {
+	// An oversized numeric wait must clamp to the ceiling instead of overflowing
+	// int64 nanoseconds and wrapping to an arbitrary Duration.
+	for _, raw := range []string{"1e30", "999999999999999", "18446744073709551616"} {
+		if got := ParseRetryAfter(raw, 0); got != maxRetryAfter {
+			t.Fatalf("raw=%q got=%v want=%v", raw, got, maxRetryAfter)
+		}
+	}
+
+	// A future epoch milliseconds value still resolves to a bounded positive wait.
+	future := time.Now().Add(45 * time.Second)
+	got := ParseRetryAfter(strconv.FormatInt(future.UnixMilli(), 10), 0)
+	if got < 40*time.Second || got > 46*time.Second {
+		t.Fatalf("epoch ms duration=%v", got)
+	}
+
+	// A past epoch resolves to a non-positive wait rather than a negative cooldown.
+	past := time.Now().Add(-45 * time.Second)
+	if got := ParseRetryAfter(strconv.FormatInt(past.Unix(), 10), 0); got != 0 {
+		t.Fatalf("past epoch got=%v want=0", got)
+	}
+}
+
 func TestClassifyRateLimitUsesBodyHintAndMinimumCooldown(t *testing.T) {
 	got := Classify(400, `{"error":{"code":"RESOURCE_EXHAUSTED","message":"busy","quotaResetDelay":"708.717057ms"}}`, "", "", "")
 	if got.Kind != KindRateLimit || !got.Failover || got.Status != 429 || got.Cooldown != 30*time.Second {
