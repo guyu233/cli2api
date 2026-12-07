@@ -117,14 +117,6 @@ function WindowMeter({
 // Devin daily / weekly / monthly windows each occupy a full-width row with
 // a titled bar, used percent, and reset copy.
 export function QuotaMeter({ quota, t, label, usedLabel, remainingLabel, addOnLabel, resourcePackageLabel, exceededLabel, provider }: Props) {
-  if (provider === 'custom') {
-    return (
-      <div className="flex items-baseline gap-2 text-caption">
-        <span className="text-muted">{t('customBalance')}</span>
-        <span className="text-body font-semibold tabular-nums text-foreground">{formatQuotaAmount(quota.remaining)}</span>
-      </div>
-    )
-  }
   const unit = quota.unit || 'credits'
   const used = `${formatQuotaAmount(quota.used)} / ${formatQuotaAmount(quota.total)}`
   const remaining = `${formatQuotaAmount(quota.remaining)}`
@@ -144,6 +136,14 @@ export function QuotaMeter({ quota, t, label, usedLabel, remainingLabel, addOnLa
   const color = tone === 'danger' ? 'danger' : tone === 'warn' ? 'warning' : 'success'
   const rootRef = useRef<HTMLDivElement>(null)
   useFillReveal(rootRef)
+  if (provider === 'custom') {
+    return (
+      <div className="flex items-baseline gap-2 text-caption">
+        <span className="text-muted">{t('customBalance')}</span>
+        <span className="text-body font-semibold tabular-nums text-foreground">{formatQuotaAmount(quota.remaining)}</span>
+      </div>
+    )
+  }
   const valueLabel = `${usedLabel} ${used} ${unit} · ${remainingLabel} ${remaining} ${unit}${extra.length ? ` · ${extra.join(' · ')}` : ''}`
 
   if (windows.length > 0) {

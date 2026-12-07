@@ -447,11 +447,11 @@ func TestResolveProviderFilterRegionPrefix(t *testing.T) {
 		{"codearts/GLM-5.2", "codearts", "", "GLM-5.2"},
 		{"kiro/claude-sonnet-4.5", "kiro", "", "claude-sonnet-4.5"},
 		{"opencode/glm-5.3", "opencode", "", "glm-5.3"},
-	}
-	for _, tc := range cases {
 		{"custom/gpt-4o", "custom", "", "gpt-4o"},
 		{"custom/anthropic/claude-sonnet-4", "custom", "", "anthropic/claude-sonnet-4"},
 		{"muse/llama", "meta", "", "llama"},
+	}
+	for _, tc := range cases {
 		req := translate.ChatRequest{Model: tc.model}
 		provider, region := ResolveProviderFilter(&req, false)
 		if provider != tc.wantProvider || region != tc.wantRegion || req.Model != tc.wantStripped {
@@ -483,8 +483,6 @@ func TestPrepareStripsAutoPrefix(t *testing.T) {
 	}
 }
 
-func TestPrepareStripsRegionPrefixIntoContext(t *testing.T) {
-	ex := NewChatExecutor(NewPool(nil, nil), "")
 func TestPrepareRoutesCustomPrefix(t *testing.T) {
 	ex := NewChatExecutor(NewPool(nil, nil), "")
 	for _, pool := range []bool{false, true} {
@@ -502,6 +500,8 @@ func TestPrepareRoutesCustomPrefix(t *testing.T) {
 	}
 }
 
+func TestPrepareStripsRegionPrefixIntoContext(t *testing.T) {
+	ex := NewChatExecutor(NewPool(nil, nil), "")
 	got, err := ex.Prepare(PrepareInput{
 		Request: translate.ChatRequest{Model: "workbuddy-cn/glm-5.3-flash", Messages: []translate.ChatMessage{{Role: "user", Content: "hi"}}},
 		Identity: auth.KeyIdentity(accounts.APIKey{
