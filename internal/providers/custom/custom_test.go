@@ -100,6 +100,15 @@ func TestResolveRoute(t *testing.T) {
 	if err != nil || protocol != translate.UpstreamAnthropic || model != "claude-sonnet-4" {
 		t.Fatalf("nested auto prefix: %v %q %v", protocol, model, err)
 	}
+	// The executor strips the registered custom/ pin first, leaving the auto token.
+	protocol, model, err = resolveRoute(credential, "auto/anthropic/claude-sonnet-4")
+	if err != nil || protocol != translate.UpstreamAnthropic || model != "claude-sonnet-4" {
+		t.Fatalf("auto token after provider strip: %v %q %v", protocol, model, err)
+	}
+	protocol, model, err = resolveRoute(credential, "auto/gpt-4o")
+	if err != nil || protocol != translate.UpstreamOpenAI || model != "gpt-4o" {
+		t.Fatalf("auto token without a wire prefix: %v %q %v", protocol, model, err)
+	}
 	explicit := Credential{BaseURL: "https://api.example.com", Protocol: ProtocolOpenAI}
 	_, model, _ = resolveRoute(explicit, "openai/gpt-4o")
 	if model != "openai/gpt-4o" {
