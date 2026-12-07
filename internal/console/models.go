@@ -15,9 +15,9 @@ import (
 func splitModelSettingPath(raw, queryProvider string) (provider, modelKey string) {
 	raw = strings.TrimPrefix(raw, "/api/models/")
 	provider = strings.ToLower(strings.TrimSpace(queryProvider))
-	for _, prefix := range providers.RoutePrefixes() {
+	for _, prefix := range []string{"trae/", "workbuddy/", "qoder/", "devin/", "command/", "codex/", "zhipu/", "qwenwork/", "kimi/", "codearts/", "kiro/", "minimaxcode/", "opencode/"} {
 		if strings.HasPrefix(strings.ToLower(raw), prefix) {
-			provider = accounts.NormalizeProviderFamily(strings.TrimSuffix(prefix, "/"))
+			provider = strings.TrimSuffix(prefix, "/")
 			raw = raw[len(prefix):]
 			break
 		}

@@ -78,6 +78,7 @@ const labelKeys: Record<string, string> = {
   'opencode-go': 'accountTypeOpenCode',
   'opencode-zen': 'accountTypeOpenCode',
   'custom-api': 'accountTypeCustomAPI',
+  'freemilk-global': 'accountTypeFreeMilk',
 }
 
 const hintKeys: Record<string, string> = {
@@ -103,6 +104,7 @@ const hintKeys: Record<string, string> = {
   'opencode-go': 'accountTypeOpenCodeGoHint',
   'opencode-zen': 'accountTypeOpenCodeZenHint',
   'custom-api': 'accountTypeCustomAPIHint',
+  'freemilk-global': 'accountTypeFreeMilkHint',
 }
 
 async function loadProviderOptions(): Promise<ProviderOption[]> {
@@ -225,7 +227,9 @@ export function AddAccountModal({ isOpen, onClose, onAdded }: Props) {
   // Command Code has no browser login (a pasted user_… key is the only auth),
   // so the wizard opens on the PAT tab instead of the browser tab.
   const hasBrowserLogin = activeOption?.descriptor.capabilities?.browser_login !== false
-  const showCallbackPaste = activeOption?.provider === 'trae' || activeOption?.provider === 'devin' || activeOption?.provider === 'codex' || activeOption?.provider === 'codearts'
+  const showCallbackPaste = activeOption?.provider === 'trae' || activeOption?.provider === 'devin' || activeOption?.provider === 'codex' || activeOption?.provider === 'codearts' || activeOption?.provider === 'freemilk'
+  const callbackLeadKey = activeOption?.provider === 'freemilk' ? 'freemilkCallbackLead' : 'wizardCallbackLead'
+  const callbackPhKey = activeOption?.provider === 'freemilk' ? 'freemilkCallbackPh' : 'wizardCallbackPh'
   const busy = phase === 'busy' || phase === 'polling'
   const settingsLocked = Boolean(createdId.current) || busy
   const isDone = phase === 'done'
@@ -470,6 +474,7 @@ export function AddAccountModal({ isOpen, onClose, onAdded }: Props) {
     const baseURL = customBaseURL.trim().replace(/\/+$/, '')
     if (!baseURL) { setMessage(t('customBaseURLRequired')); return }
     if (!activeOption) { setMessage(t('accountTypeHint')); return }
+    setMessage('')
     if (customUsage.template === 'custom' && !customUsage.script.trim()) { setMessage(t('customUsageScript')); return }
     setMessage('')
     try {
@@ -485,8 +490,8 @@ export function AddAccountModal({ isOpen, onClose, onAdded }: Props) {
         base_url: baseURL,
         protocol: customProtocol,
         models,
-        usage_query: usageQueryPayload(customUsage),
         name: name.trim() || t('accountTypeCustomAPI'),
+        usage_query: usageQueryPayload(customUsage),
         enabled: true,
         provider: activeOption.provider,
         region: activeOption.region,
@@ -976,13 +981,13 @@ export function AddAccountModal({ isOpen, onClose, onAdded }: Props) {
                         ) : null}
                         {showCallbackPaste ? (
                           <div className="space-y-2">
-                            <p className="text-caption leading-4 text-muted">{t('wizardCallbackLead')}</p>
+                            <p className="text-caption leading-4 text-muted">{t(callbackLeadKey)}</p>
                             <TextArea
                               className="h-28 w-full resize-none font-mono text-caption leading-5"
                               value={callbackUrl}
                               onChange={(event) => setCallbackUrl(event.target.value)}
-                              placeholder={t('wizardCallbackPh')}
-                              aria-label={t('wizardCallbackPh')}
+                              placeholder={t(callbackPhKey)}
+                              aria-label={t(callbackPhKey)}
                               disabled={isDone}
                             />
                             <Button size="sm" variant="secondary" isPending={phase === 'busy' && Boolean(callbackUrl.trim())} onPress={() => void runCallback()} isDisabled={isDone}>

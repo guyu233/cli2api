@@ -3,6 +3,52 @@
 Published user-facing notes for GitHub Releases and the console update page.
 Write upcoming notes as bilingual files in `changelog/unreleased/`.
 
+## 0.8.12 - 2026-12-06
+
+### English
+
+- FreeMilk login now opens Google directly and finishes when you paste the `com.googleusercontent.apps…:/oauth2callback?code=…` redirect URL into the wizard. The old 127.0.0.1 forwarder never received the app-scheme redirect and could not be reached from a remote console.
+
+### 中文
+
+- FreeMilk 登录现在直接打开 Google，把 `com.googleusercontent.apps…:/oauth2callback?code=…` 回调地址粘贴进向导即可完成。原来的 127.0.0.1 转发收不到 App scheme 回调，部署在服务器上时浏览器也访问不到。
+
+## 0.8.11 - 2026-12-06
+
+### English
+
+- Add a Custom API provider: one account is one endpoint (base URL + key), with OpenAI Chat Completions, Anthropic Messages, or Responses as the upstream wire and no reverse proxy.
+- Custom endpoints get their catalog from `/models` or a manual model list, and their models are routed as `custom/<model>`.
+- Console: "Add account" offers a Custom API form — base URL, key, the upstream protocol (OpenAI, Anthropic, or Responses), and an optional model list.
+- FreeMilk sign-in follows the app: Google returns an authorization code to the registered redirect, and that code is exchanged before the account login.
+- Add an experimental FreeMilk provider. Sign in with Google; the model list comes from the account, and chat uses the hosted free models.
+- Kiro overage pull now writes a redacted `[kiro-overage]` log line listing the response keys and overage figures, to diagnose a billed amount that stays at $0.
+
+### 中文
+
+- 新增「自定义 API」供应商：一个账号就是一个端点（Base URL + 密钥），上游协议可选 OpenAI Chat Completions、Anthropic Messages 或 Responses，直连不走反代。
+- 自定义端点按 `/models` 或手填列表生成 catalog，模型按 `custom/<model>` 路由。
+- 控制台：「添加账号」新增「自定义 API」表单 —— Base URL、密钥、上游协议（OpenAI、Anthropic、Responses）以及可选的模型列表。
+- FreeMilk 登录与应用一致：Google 把授权码回到已登记的回调地址，再用这个授权码完成账号登录。
+- 新增实验性 FreeMilk 供应商。使用 Google 登录，模型列表从账号获取，聊天走托管的免费模型。
+- Kiro 超额"拉取"现在会输出一行脱敏的 `[kiro-overage]` 日志，列出响应字段和超额数值，用于排查已用金额一直为 $0 的问题。
+
+## 0.8.9 - 2026-12-05
+
+### English
+
+- Codex requests present the official stable CLI identity, `codex_cli_rs/0.174.0`.
+- A Command Code stream that the upstream ends without a terminal event (`finish-step` / `finish` / `error`) — whether content was already delivered or not — no longer cools the account down. The cut is reported as `upstream_stream_truncated` and the account stays routable, so one truncated answer no longer turns into a burst of `all accounts are cooling down` failures on a single-account route.
+- The Command Code truncation error now reports the shape of the stream it saw (event count, bytes, last event type, whether real content arrived) instead of a constant string, so a cut answer can be told apart from an upstream that aborted before producing anything. Prompt and completion text are never included.
+- Kiro overage: read the billed amount and cap from `currentOveragesWithPrecision` / `overageCapWithPrecision` when Kiro sends only those keys, so the account card no longer shows $0 used.
+
+### 中文
+
+- Codex 请求使用官方稳定版 CLI 身份 `codex_cli_rs/0.174.0`。
+- 上游未见终态事件（`finish-step` / `finish` / `error`）就结束的 Command Code 流——无论是否已下发内容——不再冷却账号。该类中断以 `upstream_stream_truncated` 上报，账号保持可路由，单账号路由上的一次截断不会再演变成一串 `all accounts are cooling down` 失败。
+- Command Code 的截断错误现在会带上实际观测到的流形态（事件数、字节数、最后一个事件类型、是否出现过真实内容），而不是固定文案，因此可以把「答到一半被切」和「上游什么都没产出就中断」区分开。提示词与生成内容不会写入该信息。
+- Kiro 超额：当 Kiro 只返回 `currentOveragesWithPrecision` / `overageCapWithPrecision` 时也能读到已用金额和上限，账户卡片不再一直显示已用 $0。
+
 ## 0.8.8 - 2026-12-05
 
 ### English

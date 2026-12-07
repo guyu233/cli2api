@@ -427,7 +427,7 @@ func regionTag(suffix string) string {
 
 func ProviderPrefix(model string) string {
 	model = strings.TrimSpace(model)
-	for _, prefix := range providerPrefixes() {
+	for _, prefix := range providerPrefixes {
 		if strings.HasPrefix(model, prefix) {
 			return strings.TrimSuffix(prefix, "/")
 		}
@@ -487,7 +487,7 @@ func ResolveProviderFilter(req *translate.ChatRequest, crossProviderPool bool) (
 	if model == "" {
 		return "", ""
 	}
-	for _, prefix := range providerPrefixes() {
+	for _, prefix := range providerPrefixes {
 		base := strings.TrimSuffix(prefix, "/")
 		// Region-qualified dash form: "workbuddy-cn/model"
 		for _, rs := range regionDashSuffixes {
