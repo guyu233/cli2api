@@ -349,6 +349,9 @@ func TestRouteFailoverKeepsAttemptBudgetAndCrossesRegion(t *testing.T) {
 }
 
 func TestRouteLazyCatalogRefreshResolvesNewModel(t *testing.T) {
+	lazyCatalogRefreshMu.Lock()
+	lazyCatalogRefreshAt = map[string]time.Time{}
+	lazyCatalogRefreshMu.Unlock()
 	p := NewPool(nil, nil)
 	p.Upsert(Item{ID: "a", Provider: "workbuddy", Region: "global", Models: []string{"old-model"}})
 	e := ChatExecutor{Pool: p}
@@ -367,6 +370,21 @@ func TestRouteLazyCatalogRefreshResolvesNewModel(t *testing.T) {
 	}
 	if item.ID != "a" || refreshes != 1 || !loop.refreshed {
 		t.Fatalf("item=%+v refreshes=%d refreshed=%v", item, refreshes, loop.refreshed)
+	}
+}
+
+func TestLazyCatalogRefreshGateBoundsEntries(t *testing.T) {
+	lazyCatalogRefreshMu.Lock()
+	lazyCatalogRefreshAt = map[string]time.Time{}
+	lazyCatalogRefreshMu.Unlock()
+	for i := 0; i < lazyCatalogRefreshMaxEntries*2; i++ {
+		allowLazyCatalogRefresh("model-"+itoa(i), "", "")
+	}
+	lazyCatalogRefreshMu.Lock()
+	size := len(lazyCatalogRefreshAt)
+	lazyCatalogRefreshMu.Unlock()
+	if size > lazyCatalogRefreshMaxEntries {
+		t.Fatalf("gate grew past cap: %d", size)
 	}
 }
 
@@ -635,8 +653,11 @@ func TestChatStreamProxyFailsOverEmptyFirstStream(t *testing.T) {
 		t.Fatalf("probe must replay every byte of the retried stream, body=%q", body)
 	}
 	item, _ := pool.ByID("a")
-	if item.DownUntil.IsZero() {
-		t.Fatalf("empty-stream account must be cooled: %+v", item)
+	if until, ok := item.ModelDownUntil["minimax-m3"]; !ok || until.IsZero() {
+		t.Fatalf("empty-stream account must be cooled for the model: %+v", item)
+	}
+	if !item.DownUntil.IsZero() {
+		t.Fatalf("empty stream must not park the whole account until %v", item.DownUntil)
 	}
 }
 
@@ -1001,6 +1022,34 @@ func TestObserveStreamFailureUsesStrippedModel(t *testing.T) {
 	})
 	if !okOther {
 		t.Fatal("PickRoute must still serve a different model on the same account")
+	}
+}
+
+// A rate limit on the real "auto" catalog model is model-scoped too. The
+// literal auto must not collapse into the account-wide empty key.
+func TestObserveStreamFailureScopesAutoModel(t *testing.T) {
+	pool := NewPool([]string{"http://127.0.0.1:1"}, []string{"a"})
+	pool.Upsert(Item{
+		ID: "a", Provider: "qoder", Region: "global", Runtime: "child_process",
+		Models: []string{"auto", "glm-5.2"},
+	})
+	ex := NewChatExecutor(pool, "")
+
+	ex.ObserveStreamFailure("a", &providers.Error{
+		Kind:    accounts.KindRateLimit,
+		Status:  429,
+		Message: "too many requests",
+	}, "auto")
+
+	item, _ := pool.ByID("a")
+	if !item.DownUntil.IsZero() {
+		t.Fatalf("auto rate limit must not park the account until %v", item.DownUntil)
+	}
+	if until, ok := item.ModelDownUntil["auto"]; !ok || until.IsZero() {
+		t.Fatalf("cooldown missing under auto, got %v", item.ModelDownUntil)
+	}
+	if _, ok := pool.PickRoute(RouteQuery{PublicModel: "glm-5.2", ProviderFilter: "qoder"}); !ok {
+		t.Fatal("another model on the same account must stay routable")
 	}
 }
 

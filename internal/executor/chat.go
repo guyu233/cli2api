@@ -61,13 +61,29 @@ var (
 
 const lazyCatalogRefreshInterval = 30 * time.Second
 
+// lazyCatalogRefreshMaxEntries bounds the gate map. A client that streams
+// arbitrary model names would otherwise leave one entry per typo forever.
+const lazyCatalogRefreshMaxEntries = 1024
+
 func allowLazyCatalogRefresh(model, provider, region string) bool {
 	key := model + "\x00" + provider + "\x00" + region
 	now := time.Now()
 	lazyCatalogRefreshMu.Lock()
 	defer lazyCatalogRefreshMu.Unlock()
+	// Drop entries whose window already closed. The per-model interval is the
+	// only reason an entry exists, so expired keys are pure garbage.
+	for stale, last := range lazyCatalogRefreshAt {
+		if now.Sub(last) >= lazyCatalogRefreshInterval {
+			delete(lazyCatalogRefreshAt, stale)
+		}
+	}
 	if last, ok := lazyCatalogRefreshAt[key]; ok && now.Sub(last) < lazyCatalogRefreshInterval {
 		return false
+	}
+	// A burst of unique names can still fill the map inside one interval.
+	// Reset rather than grow without bound; the next miss simply refreshes.
+	if len(lazyCatalogRefreshAt) >= lazyCatalogRefreshMaxEntries {
+		lazyCatalogRefreshAt = map[string]time.Time{}
 	}
 	lazyCatalogRefreshAt[key] = now
 	return true
@@ -622,7 +638,7 @@ func coolingPickError(item Item, publicModel string, retryAfter time.Duration) e
 			message = "all accounts are on quota cooldown"
 		}
 	} else if strings.TrimSpace(publicModel) != "" {
-		if until, ok := item.ModelDownUntil[accounts.CanonicalModelID(publicModel)]; ok && !until.IsZero() {
+		if until, ok := item.ModelDownUntil[cooldownModel(item, publicModel)]; ok && !until.IsZero() {
 			message = fmt.Sprintf("model %s is cooling down on all available accounts", publicModel)
 		}
 	}
@@ -906,13 +922,15 @@ func truncateLogValue(value string, limit int) string {
 }
 
 // markClassified records a classified failure. model scopes the cooldown to
-// the requested public model so one rate-limited model does not take the
-// whole account offline; pass "" for an account-wide cooldown.
+// the requested public model so one broken or rate-limited model does not take
+// the whole account offline; pass "" for an account-wide cooldown. The pool
+// still keeps auth/quota/readiness account-wide regardless of what is attached
+// here.
 func (e ChatExecutor) markClassified(id string, c Classified, model string) {
 	if e.Pool == nil || id == "" {
 		return
 	}
-	if c.Model == "" && c.Kind == accounts.KindRateLimit {
+	if c.Model == "" && modelScopedCooldown(c.Kind) {
 		c.Model = e.cooldownModel(id, model)
 	}
 	e.Pool.MarkClassified(id, c)
@@ -931,14 +949,10 @@ func (e ChatExecutor) markOK(id, model string) {
 // cooldownModel records the account's real catalog model when the client
 // used that account's alias, so the alias and the real name share one cooldown.
 func (e ChatExecutor) cooldownModel(id, model string) string {
-	if e.Pool == nil || id == "" {
+	if e.Pool == nil || id == "" || strings.TrimSpace(model) == "" {
 		return model
 	}
-	item, ok := e.Pool.ByID(id)
-	if !ok {
-		return model
-	}
-	return AccountModelID(item, model)
+	return e.Pool.CooldownModelID(id, model)
 }
 
 func (e ChatExecutor) recordAttempt(ctx context.Context, attempt accounts.RequestAttempt) {
