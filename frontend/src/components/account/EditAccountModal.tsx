@@ -5,6 +5,7 @@ import { fetchUsageQuery, saveUsageQuery } from '@/api/overview'
 import { ProviderMark } from '@/components/ProviderMark'
 import { UsageQueryFields, emptyUsageQuery, usageQueryPayload } from '@/components/account/UsageQueryFields'
 import { FormRow } from '@/components/ui/FormRow'
+import { CompactSwitch } from '@/components/ui/CompactSwitch'
 import type { AccountRow } from '@/lib/account'
 import { accountProviderLabel, isCustomProvider } from '@/lib/provider'
 
@@ -15,7 +16,7 @@ type Props = {
   busy: boolean
   t: Translate
   onClose: () => void
-  onSave: (input: { name: string; max_inflight: number; priority: number; proxy_url: string }) => Promise<void>
+  onSave: (input: { name: string; max_inflight: number; priority: number; proxy_url: string; no_cooldown: boolean }) => Promise<void>
 }
 
 export function EditAccountModal({ account, busy, t, onClose, onSave }: Props) {
@@ -24,6 +25,7 @@ export function EditAccountModal({ account, busy, t, onClose, onSave }: Props) {
   const [priority, setPriority] = useState<number>(account?.priority ?? 50)
   const [proxyUrl, setProxyUrl] = useState(account?.proxy_url || '')
   const [usage, setUsage] = useState(emptyUsageQuery)
+  const [noCooldown, setNoCooldown] = useState(Boolean(account?.no_cooldown))
   const [error, setError] = useState('')
   const custom = isCustomProvider(account?.provider)
 
@@ -70,7 +72,13 @@ export function EditAccountModal({ account, busy, t, onClose, onSave }: Props) {
     setError('')
     try {
       if (custom && account) await saveUsageQuery(account.id, usageQueryPayload(usage))
-      await onSave({ name: trimmed, max_inflight: maxInFlight, priority, proxy_url: proxyUrl.trim() })
+      await onSave({
+        name: trimmed,
+        max_inflight: maxInFlight,
+        priority,
+        proxy_url: proxyUrl.trim(),
+        no_cooldown: noCooldown,
+      })
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -168,6 +176,14 @@ export function EditAccountModal({ account, busy, t, onClose, onSave }: Props) {
                       <NumberField.IncrementButton />
                     </NumberField.Group>
                   </NumberField>
+                </FormRow>
+                <FormRow label={t('noCooldown')} hint={t('noCooldownHint')}>
+                  <CompactSwitch
+                    isSelected={noCooldown}
+                    isDisabled={busy}
+                    ariaLabel={t('noCooldown')}
+                    onChange={setNoCooldown}
+                  />
                 </FormRow>
               </Form>
             </Modal.Body>
