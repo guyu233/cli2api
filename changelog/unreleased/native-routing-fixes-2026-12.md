@@ -9,6 +9,7 @@
 - `/v1/models` keeps models an account has actually served when the latest provider snapshot omits them; a dangling alias now falls back to the native model ID instead of shadowing a valid route.
 - Added `GET /api/models/coverage`, a read-only reconciliation of catalog models, proven models, enabled allowlists, and aliases. It reports dangling aliases, missing enabled models, empty/unknown/stale catalogs without blocking requests.
 - Added `docs/NATIVE_ROUTING_DESIGN.md` describing the catalog-first migration: mappings stay, but every native catalog model is routable without an alias, dangling alias targets are reported instead of silently disappearing, and a missing mapping falls back to the exact upstream model ID.
+- WorkBuddy now folds the OpenAI `developer` role into `system` before dispatch. The upstream whitelist rejects `developer` with `400 / 11128`, which is why DSH create mode (plugin instructions sent as `developer`) failed while PTC mode worked.
 
 ### 中文
 
@@ -21,3 +22,4 @@
 - 新增 `GET /api/models/coverage` 只读对账，报告目录、已成功服务模型、启用白名单和别名之间的覆盖缺口，不阻断请求。
 - 工具函数名在发出前统一成上游可移植字符集，流式和非流式响应都会还原成客户端原名，避免 `foo.bar` 这类名字触发 InferHub/CodeArts 的 `400 Invalid request parameters`。
 - 新增 `docs/NATIVE_ROUTING_DESIGN.md`，说明“目录优先、映射覆盖”的迁移方案：保留别名和聚合成员，但目录里的每个原生模型无需别名即可路由；别名目标缺失会进入覆盖报告而不是静默消失；映射未命中时按上游原生 ID 兜底。
+- WorkBuddy 出站前把 OpenAI 的 `developer` 角色归一为 `system`。上游白名单不接受 `developer`，会直接返回 `400 / 11128`；DSH 创造模式用 `developer` 下发插件指令，因此创造模式失败、PTC 模式正常的问题由此修复。
