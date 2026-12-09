@@ -1,6 +1,7 @@
 name: Recover ECS probe
 on:
   workflow_dispatch:
+  pull_request:
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -13,3 +14,4 @@ jobs:
           echo '--- health ---'
           curl -m 10 -sS -D- http://59.110.26.248:3010/health -o /tmp/health || echo CURL_FAIL
           head -c 500 /tmp/health 2>/dev/null || true
+
