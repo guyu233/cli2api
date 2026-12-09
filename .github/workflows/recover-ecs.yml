@@ -1,0 +1,15 @@
+name: Recover ECS probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe server from GitHub network
+        run: |
+          set +e
+          echo '--- ssh banner ---'
+          timeout 10 bash -c 'exec 3<>/dev/tcp/59.110.26.248/22; head -c 80 <&3' || echo NO_BANNER
+          echo '--- health ---'
+          curl -m 10 -sS -D- http://59.110.26.248:3010/health -o /tmp/health || echo CURL_FAIL
+          head -c 500 /tmp/health 2>/dev/null || true
