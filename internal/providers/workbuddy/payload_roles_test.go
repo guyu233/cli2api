@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/caigee-cmd/cli2api/internal/providers"
@@ -49,6 +50,31 @@ func TestChatStreamRawKeepsUnknownMembers(t *testing.T) {
 	first, _ := messages[0].(map[string]any)
 	if first["role"] != "system" {
 		t.Fatalf("developer role not normalized: %+v", first)
+	}
+}
+
+func TestPrepareBodyStripsGatewayToolMetadata(t *testing.T) {
+	raw := []byte(`{
+		"model":"deepseek-v4.1-flash",
+		"messages":[
+			{"role":"user","content":"run"},
+			{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"inspect","arguments":"{}"}}]},
+			{"role":"tool","tool_call_id":"t1","name":"inspect","content":"done","tool_result_is_error":true,"tool_result_images":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}
+		]
+	}`)
+	out := PrepareBody(raw)
+	var body map[string]any
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "" && (json.Valid(out) == false) {
+		t.Fatalf("invalid body: %s", out)
+	}
+	if got := string(out); strings.Contains(got, "tool_result_is_error") || strings.Contains(got, "tool_result_images") {
+		t.Fatalf("gateway-only fields leaked: %s", got)
+	}
+	if !strings.Contains(string(out), "https://example.com/a.png") {
+		t.Fatalf("tool image URL was dropped: %s", out)
 	}
 }
 
