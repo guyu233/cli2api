@@ -27,17 +27,21 @@
 
 **已修**：传输失败 `Failover=true`、`Cooldown=0`。它不冷却账号，但会让请求继续走完其余账号；全部失败才返回 `upstream_unreachable`。
 
-### 3. custom adapter 没有首字节/空闲/总超时
+### 3. 流式/非流式超时曾经分散在各 provider 里
 
-`internal/providers/custom/client.go` 原 `http.Client{Timeout: 0}`，`doChat` 直接 `client.Do`。上游不回响应头、或者回了头后不再吐字节，请求会一直挂着；这就是“没有报错、没有消息、一直卡着”的直接原因。
+`internal/providers/custom/client.go` 原 `http.Client{Timeout: 0}`，`doChat` 直接 `client.Do`；`workbuddy`、`qoder` 各自还有一套首字节定时器和 `cancelOnCloseBody`。上游不回响应头、或者回了头后不再吐字节，请求会一直挂着；三套实现还各自带着不同的默认值和一个“定时器刚好在响应头到达时触发、把已成功 body cancel 掉”的竞态。
 
-**已修**：custom 增加三层 deadline：
+**已根治**：超时收口到 `internal/providers/stream.go` 的统一流安全层，所有 in-process 与 worker 尝试共享同一套策略：
 
-- `CLI2API_CUSTOM_TTFB_MS`，默认 60s，等响应头；
-- `CLI2API_CUSTOM_STREAM_IDLE_MS`，默认 90s，流内无字节；
-- `CLI2API_CUSTOM_NONSTREAM_TIMEOUT_MS`，默认 15m，非流式整体。
+- `HeadDeadline` / `DoWithFirstByteTimeout`：统一等响应头，状态机保证已到达的 body 不会被超时定时器误 cancel；
+- `IdleBody`：流内无字节才超时，每收到一次数据就重置，长思考/慢输出不会被切断；
+- `ErrNonStreamTimeout`：非流式整体超时，和首字节、流空闲分开；
+- 默认值统一为 `CLI2API_STREAM_TTFB_MS` 90s、`CLI2API_STREAM_IDLE_MS` 90s、`CLI2API_NONSTREAM_TIMEOUT_MS` 15m；`QODER_STREAM_TTFB_MS`、`WORKBUDDY_STREAM_TTFB_MS`、`CLI2API_CUSTOM_*` 仅作为显式覆盖保留，未设置时跟随全局策略，不再各自漂移；
+- executor 的 in-process/worker 流式 attempt 共享同一个首包预算，`probeStreamBody` 连“已返回 200 但迟迟没有首个 SSE 帧”也纳入超时；
+- `requestContextDone` 只在父 context 真的结束且错误属于该 context 时判定客户端取消，单次 attempt 的 deadline 不再冒充取消；
+- `ErrStreamIdle` / `ErrNonStreamTimeout` 都归为可故障转移的上游不可用，并记录对应 cooldown。
 
-超时统一返回 `providers.ErrFirstByteTimeout`，executor 归类为可故障转移的上游不可用，不会误判成客户端取消。
+provider 内部的同名薄包装已删除或改为直接委托共享实现；`qoder` 只保留 worker 专属的 `TransportError` 包装，不再保留第二套定时器。
 
 ### 4. 工具名没有统一清洗
 
@@ -60,6 +64,8 @@ CodeArts InferHub 对 function name 只接受 `[a-zA-Z0-9_-]`，遇到 `foo.bar`
 ### 6. 三套公共协议都先变成 ChatRequest
 
 `/v1/chat/completions`、`/v1/messages` 都先走 `translate.ChatRequest`，只有 `/v1/responses` 在 adapter 实现 `NativeResponsesStreamer` 时保留原文。这条链路会丢 item 顺序、未知字段、reasoning 回放和 provider 原生工具语义；然后每个 adapter 再按自己的协议重建一遍。
+
+**已部分根治**：原始请求统一成 `executor.RawRequest{Protocol, Body}` 一个信封；custom 的 OpenAI Chat 流式、非流式以及 Anthropic Messages 已能直接转发原文，WorkBuddy 的 OpenAI Chat 流式也已接入。非流式原生回写只改公开 `model` 和可移植工具名，保留 usage、logprobs、service_tier 和 provider 私有字段；流式错误在未提交响应时故障转移，已提交后补结构化 error + `[DONE]` 正常终止，不再 panic 断连接。其余同协议 provider 继续按能力接口逐步接入，未接入时自动回退到翻译路径。
 
 ### 7. 路由算法在每个候选上重复扫描
 
@@ -196,9 +202,13 @@ client protocol
 
 - 全账号故障转移（默认 0 = 穷尽）。
 - transport 失败参与 failover、不冷却。
-- custom 三层超时。
+- 统一流安全层：共享 `HeadDeadline` / `IdleBody`，全局 TTFB/空闲/非流式超时，provider 不再各写一套。
+- 流式错误不再 panic 断连接；未提交时可故障转移，已提交后补 error event 与 `[DONE]` 正常终止。
+- request-context 取消判定与单次 attempt deadline 分离。
 - 工具名入口清洗 + 响应还原。
 - `/v1/models` 增加 `EnsureProvenModels`：账号曾经成功服务、但最新目录快照缺失的模型仍会出现在模型列表，别名指向这种模型时也不会被 `ExpandModelAliases` 丢掉。
+- 原始请求统一为 `RawRequest` 信封；custom Chat 流式/非流式、custom Anthropic Messages、WorkBuddy Chat 流式原生直通；原生非流式回写保留未知字段并补回公开 model/usage。
+- provider adapter panic 被隔离为单次账号失败，可继续 failover，不再让整个 HTTP 处理链断掉。
 
 ### Phase 1：目录覆盖对账（保留映射）
 
@@ -215,9 +225,10 @@ client protocol
 
 ### Phase 3：原生协议
 
-- `providers.Adapter` 增加 `NativeChat` / `NativeAnthropic` 可选接口；同协议入口直接转发原文。
+- `providers.Adapter` 增加 `NativeChat` / `NativeChatNonStream` / `NativeAnthropic` / `NativeAnthropicNonStream` 可选接口；同协议入口直接转发原文。
 - `ChatRequest` 只保留给跨协议 provider；`NativeResponses` 已有实现继续用。
-- 统一 `RequestEnvelope`，把 raw body、协议、stream、tool-name map 放在一个请求对象里。
+- 统一 `RawRequest` 信封，把 raw body、协议、stream、tool-name map 放在一个请求对象里；旧的两个 raw context key 已收敛。
+- 已接入：“custom Chat 流式/非流式、custom Anthropic Messages、WorkBuddy Chat 流式”；其余 provider 未实现能力接口时自动回退，不影响现有路由。
 
 ### Phase 4：清理冗余
 
