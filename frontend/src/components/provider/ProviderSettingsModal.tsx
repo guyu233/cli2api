@@ -247,6 +247,39 @@ export function ProviderSettingsModal({
                     disabled={saving}
                   />
                 </FormRow>
+                {checkinSupported ? (
+                  <FormRow label={t('autoCheckinTime')} hint={t('checkinScheduleHint')}>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-caption text-muted">{t('checkinAutoMode')}</span>
+                        <CompactSwitch
+                          isSelected={checkinAuto}
+                          isDisabled={saving}
+                          ariaLabel={t('checkinAutoMode')}
+                          onChange={setCheckinAuto}
+                        />
+                      </div>
+                      <Input
+                        type="time"
+                        value={checkinTime}
+                        onChange={(event) => {
+                          setCheckinTime(event.target.value)
+                          if (checkinAuto) setCheckinAuto(false)
+                        }}
+                        onFocus={() => {
+                          // Focusing the clock is the manual action: switch out
+                          // of auto mode so the value the operator types wins.
+                          if (checkinAuto) setCheckinAuto(false)
+                        }}
+                        aria-label={t('autoCheckinTime')}
+                        disabled={saving}
+                        required
+                      />
+                      {checkinTimezone ? <p className="text-caption text-muted">{t('checkinServerClock', { timezone: checkinTimezone })}</p> : null}
+                      {checkinAuto ? <p className="text-caption text-muted">{t('checkinAutoFallbackHint')}</p> : null}
+                    </div>
+                  </FormRow>
+                ) : null}
                 {supportsDropSwitch(provider) ? (
                   <FormRow label={t('dropSystemPrompt')} hint={t(provider === 'trae' ? 'dropSystemPromptTraeHint' : 'dropSystemPromptHint')}>
                     <CompactSwitch
@@ -305,39 +338,6 @@ export function ProviderSettingsModal({
                     </div>
                   ) : null}
                 </section>
-                {checkinSupported ? (
-                  <FormRow label={t('autoCheckinTime')} hint={t('checkinScheduleHint')}>
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-caption text-muted">{t('checkinAutoMode')}</span>
-                        <CompactSwitch
-                          isSelected={checkinAuto}
-                          isDisabled={saving}
-                          ariaLabel={t('checkinAutoMode')}
-                          onChange={setCheckinAuto}
-                        />
-                      </div>
-                      <Input
-                        type="time"
-                        value={checkinTime}
-                        onChange={(event) => {
-                          setCheckinTime(event.target.value)
-                          if (checkinAuto) setCheckinAuto(false)
-                        }}
-                        onFocus={() => {
-                          // Focusing the clock is the manual action: switch out
-                          // of auto mode so the value the operator types wins.
-                          if (checkinAuto) setCheckinAuto(false)
-                        }}
-                        aria-label={t('autoCheckinTime')}
-                        disabled={saving}
-                        required
-                      />
-                      {checkinTimezone ? <p className="text-caption text-muted">{t('checkinServerClock', { timezone: checkinTimezone })}</p> : null}
-                      {checkinAuto ? <p className="text-caption text-muted">{t('checkinAutoFallbackHint')}</p> : null}
-                    </div>
-                  </FormRow>
-                ) : null}
               </Form>
             </Modal.Body>
             <Modal.Footer className="justify-end gap-2 px-6 pb-6">
