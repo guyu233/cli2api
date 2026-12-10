@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Card, Input } from '@heroui/react'
 import { useNavigate } from 'react-router-dom'
-import { fetchProviders, type ProviderDescriptor } from '@/api/overview'
+import { fetchAccounts, fetchProviders, type ProviderDescriptor } from '@/api/overview'
 import { updateSystemSettings, type SystemSettings } from '@/api/system'
 import { FormRow } from '@/components/ui/FormRow'
 import { PageAlert } from '@/components/ui/PageAlert'
@@ -12,6 +12,7 @@ export function CheckinDefaults({ settings, onSaved }: { settings: SystemSetting
   const { t } = useI18n()
   const navigate = useNavigate()
   const [providers, setProviders] = useState<ProviderDescriptor[] | null>(null)
+  const [activeProviders, setActiveProviders] = useState<Set<string> | null>(null)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -21,6 +22,15 @@ export function CheckinDefaults({ settings, onSaved }: { settings: SystemSetting
     void fetchProviders().then((result) => {
       if (active) setProviders((result.data || []).filter((provider) => provider.regions.some((region) => region.checkin)))
     }).catch((err) => { if (active) setError(String(err)) })
+    // Only providers that actually have an enabled account need a default clock.
+    // An empty account list falls back to every check-in provider so the card
+    // stays usable before the first account is added.
+    void fetchAccounts().then((result) => {
+      if (!active) return
+      setActiveProviders(new Set((result.data || [])
+        .filter((account) => account.enabled !== false)
+        .map((account) => String(account.provider || '').toLowerCase())))
+    }).catch(() => { if (active) setActiveProviders(new Set()) })
     return () => { active = false }
   }, [])
 
@@ -42,6 +52,10 @@ export function CheckinDefaults({ settings, onSaved }: { settings: SystemSetting
     }
   }
 
+  const visibleProviders = (providers || []).filter((provider) =>
+    !activeProviders || activeProviders.size === 0 || activeProviders.has(provider.id.toLowerCase()),
+  )
+
   return (
     <Card data-gsap-reveal>
       <Card.Header>
@@ -50,7 +64,9 @@ export function CheckinDefaults({ settings, onSaved }: { settings: SystemSetting
       </Card.Header>
       <Card.Content className="space-y-4">
         {error ? <PageAlert title={error} /> : null}
-        {!settings || !providers ? <SkeletonBlock className="h-24 w-full" /> : providers.map((provider) => (
+        {!settings || !providers || !activeProviders ? <SkeletonBlock className="h-24 w-full" /> : visibleProviders.length === 0 ? (
+          <p className="text-caption text-muted">{t('noAccounts')}</p>
+        ) : visibleProviders.map((provider) => (
           <FormRow key={provider.id} label={provider.label}
             hint={provider.regions.filter((region) => region.checkin).map((region) => `${region.label} · ${region.checkin?.timezone === 'Local' ? settings.timezone : region.checkin?.timezone}`).join(' / ')}>
             <Input type="time" value={drafts[provider.id] ?? settings.checkin_times[provider.id] ?? ''} disabled={busy}

@@ -32,10 +32,6 @@ function supportsDropSwitch(provider: string) {
   return value === 'workbuddy' || value === 'trae'
 }
 
-function autoCheckinFallback(provider: string) {
-  return provider.toLowerCase() === 'qoder' ? '11:00' : '01:00'
-}
-
 export function ProviderSettingsModal({
   provider,
   region,
@@ -323,11 +319,19 @@ export function ProviderSettingsModal({
                       </div>
                       <Input
                         type="time"
-                        value={checkinAuto ? autoCheckinFallback(provider) : checkinTime}
-                        onChange={(event) => setCheckinTime(event.target.value)}
+                        value={checkinTime}
+                        onChange={(event) => {
+                          setCheckinTime(event.target.value)
+                          if (checkinAuto) setCheckinAuto(false)
+                        }}
+                        onFocus={() => {
+                          // Focusing the clock is the manual action: switch out
+                          // of auto mode so the value the operator types wins.
+                          if (checkinAuto) setCheckinAuto(false)
+                        }}
                         aria-label={t('autoCheckinTime')}
-                        disabled={saving || checkinAuto}
-                        required={!checkinAuto}
+                        disabled={saving}
+                        required
                       />
                       {checkinTimezone ? <p className="text-caption text-muted">{t('checkinServerClock', { timezone: checkinTimezone })}</p> : null}
                       {checkinAuto ? <p className="text-caption text-muted">{t('checkinAutoFallbackHint')}</p> : null}
