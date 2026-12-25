@@ -21,17 +21,23 @@ Write upcoming notes as bilingual files in `changelog/unreleased/`.
 - 统一 Provider/账号可靠性决策与持久化更新器状态，加入备份校验、回滚恢复、运维恢复和部署安全 preflight。
 - 强化托管更新：持久化 fencing/revision 元数据、固定摘要与断点续传的更新器下载、经过 `quick_check`/哈希/可读性校验的 SQLite 备份、全程 fail-closed 流量门禁、镜像/数据库/更新器二进制完整回滚、受认证的运维恢复、回滚兼容性下限，以及覆盖回环绑定、SSH root 密码登录、宿主补丁、端口暴露和备份保留策略的启动前 preflight。
 
-## 0.8.20 - 2026-12-23
+## 0.8.20 - 2026-12-25
 
 ### English
 
 - Keep updater preparation and apply status visible when a later status-file write fails, and stop unsafe work when its progress cannot be recorded.
 - Keep business traffic blocked during managed updates while allowing the host updater's readiness probe to verify the recreated container, preventing same-version update and rollback deadlocks without accepting writes that a rollback could discard.
+- Account-level `MaxInFlight` is now the only request concurrency limit. The former global (128), per-API-key (16), and per-provider (32) admission caps no longer reject gateway requests, so a provider can serve bursts larger than 32 concurrent attempts without returning artificial capacity errors.
+- Real upstream HTTP 429 responses keep their upstream classification, while account-slot exhaustion is reported as account capacity, making log triage unambiguous.
+- The API key editor no longer offers a concurrency field; stored legacy values are ignored at runtime. Account `MaxInFlight` settings (0 = unlimited, positive = per-account cap) remain fully effective and release slots on success, failure, cancellation, or SSE disconnect.
 
 ### 中文
 
 - updater 后续状态文件写入失败时会明确显示失败状态，并在进度无法持久化时停止不安全的更新操作。
 - 托管更新期间继续拦截业务流量，仅允许宿主更新器通过就绪探测校验重建后的容器，既避免同版本更新与回滚互锁，也不会接收可能被回滚丢弃的写入。
+- 账号级 `MaxInFlight` 成为唯一的请求并发上限。原先的全局（128）、单 API Key（16）和单 Provider（32）准入上限不再拒绝网关请求，单个 Provider 可以承接超过 32 并发的突发请求，不再产生人为的容量错误。
+- 上游真实 HTTP 429 响应保留 upstream 分类，账号槽位耗尽则明确报告为账号容量，日志排障不再混淆两类原因。
+- API Key 编辑页不再提供并发字段；历史存量配置在运行时不再生效。账号 `MaxInFlight` 设置（0 = 不限制，正数 = 仅限制该账号）完全保留，并在请求成功、失败、取消或 SSE 断开时正确释放槽位。
 
 ## 0.8.19 - 2026-12-22
 
