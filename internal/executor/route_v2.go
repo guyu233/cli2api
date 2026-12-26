@@ -9,7 +9,7 @@ import (
 // projectCoreCandidate builds the core/route candidate for one item that
 // already passed the pool's readiness filters. It is the single projection the
 // live pick scores, so tests replay exactly what production sees.
-func (p *Pool) projectCoreCandidate(item Item, q RouteQuery, now time.Time, coreStrat route.Strategy, strategy string) route.Candidate {
+func (p *Pool) projectCoreCandidate(item Item, q RouteQuery, now time.Time, coreStrat route.Strategy) route.Candidate {
 	// Fill only the fields this strategy consumes: FEFO expiry/family are FEFO
 	// only, live health samples and the credit boost are Adaptive / AggPriority
 	// only. Both cost a per-candidate scan or map lookup that the other
@@ -23,14 +23,6 @@ func (p *Pool) projectCoreCandidate(item Item, q RouteQuery, now time.Time, core
 		// SelectStateful scores Adaptive / AggPriority candidates through
 		// AdaptiveScoreWithQuota, which reads Candidate.QuotaBoost.
 		c.QuotaBoost = adaptiveQuotaBoost(item, q, now)
-	}
-	if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
-		c.AggPriority = q.PriorityResolver(item)
-		// Match in-tier adaptive: drop WeightResolver so Priority is account weight.
-		c.Priority = routeItemWeight(item, RouteQuery{
-			PublicModel:   q.PublicModel,
-			ModelResolver: q.ModelResolver,
-		})
 	}
 	return c
 }
@@ -49,8 +41,16 @@ func (p *Pool) pickViaCoreLocked(items []Item, cand []int, q RouteQuery, strateg
 	if cap(cands) < len(cand) {
 		cands = make([]route.Candidate, 0, len(cand))
 	}
+	priorityOrdered := coreStrat == route.StrategyAggPriority && q.PriorityResolver != nil
+	if priorityOrdered {
+		q.WeightResolver = nil // within a tier use account weights, not member weights
+	}
 	for _, idx := range cand {
-		cands = append(cands, p.projectCoreCandidate(items[idx], q, now, coreStrat, strategy))
+		c := p.projectCoreCandidate(items[idx], q, now, coreStrat)
+		if priorityOrdered {
+			c.AggPriority = p.priorities[idx]
+		}
+		cands = append(cands, c)
 	}
 	p.coreCands = cands
 	roll := adaptiveRandFloat64()

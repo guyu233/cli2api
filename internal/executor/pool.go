@@ -834,6 +834,7 @@ type Pool struct {
 	// candidate build/sort/region tally avoid a fresh alloc and (for sort)
 	// avoid swapping full Item values on every request.
 	routeCand   []int
+	priorities  []int // indexed by p.items, populated only for this priority pick
 	coreCands   []route.Candidate
 	regionTally map[string]int
 }
@@ -1547,10 +1548,19 @@ func (p *Pool) pickRouteLocked(q RouteQuery) (Item, bool) {
 	// existing failover loop excludes the picked account on error, which
 	// naturally falls through to the next priority.
 	items := p.items
-	if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
-		slices.SortStableFunc(cand, func(a, b int) int {
-			ia, ib := items[a], items[b]
-			pi, pj := q.PriorityResolver(ia), q.PriorityResolver(ib)
+	if priorityOrdered {
+		// The resolver walks the model pool. Resolve once per ready account,
+		// not twice per sort comparison, and reuse the result for projection.
+		if cap(p.priorities) < len(items) {
+			p.priorities = make([]int, len(items))
+		}
+		p.priorities = p.priorities[:len(items)]
+		for _, idx := range cand {
+			p.priorities[idx] = q.PriorityResolver(items[idx])
+		}
+		slices.SortFunc(cand, func(a, b int) int {
+			ia, ib := &items[a], &items[b]
+			pi, pj := p.priorities[a], p.priorities[b]
 			if pi != pj {
 				if pi < pj {
 					return -1
@@ -1645,18 +1655,11 @@ func (p *Pool) pickRouteLocked(q RouteQuery) (Item, bool) {
 // preferAccountLocked resolves PreferAccount under p.mu. handled=true means the
 // pin path decided the outcome (ok may still be false for model-mismatch).
 func (p *Pool) preferAccountLocked(q RouteQuery, now time.Time) (Item, bool, bool) {
-	var pinned *Item
-	for i := range p.items {
-		if p.items[i].ID != q.PreferAccount {
-			continue
-		}
-		copy := p.items[i]
-		pinned = &copy
-		break
-	}
-	if pinned == nil {
+	idx := p.indexLocked(q.PreferAccount)
+	if idx < 0 {
 		return Item{}, false, false
 	}
+	pinned := &p.items[idx]
 	if _, skip := q.Excluded[pinned.ID]; skip {
 		return Item{}, false, false
 	}

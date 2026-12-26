@@ -161,24 +161,7 @@ func topAggPriorityTier(cands []Candidate) []Candidate {
 	if len(cands) == 0 {
 		return cands
 	}
-	sorted := true
-	for i := 1; i < len(cands); i++ {
-		if cands[i].AggPriority < cands[i-1].AggPriority ||
-			(cands[i].AggPriority == cands[i-1].AggPriority && cands[i].ID < cands[i-1].ID) {
-			sorted = false
-			break
-		}
-	}
-	if !sorted {
-		sortedCands := append([]Candidate(nil), cands...)
-		sort.SliceStable(sortedCands, func(i, j int) bool {
-			if sortedCands[i].AggPriority != sortedCands[j].AggPriority {
-				return sortedCands[i].AggPriority < sortedCands[j].AggPriority
-			}
-			return sortedCands[i].ID < sortedCands[j].ID
-		})
-		cands = sortedCands
-	}
+	// filterCandidates owns ordering; regional filtering preserves it.
 	top := cands[0].AggPriority
 	end := 1
 	for end < len(cands) && cands[end].AggPriority == top {
@@ -213,7 +196,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 			allMatch = false
 			break
 		}
-		if i > 0 && !candidateOrderedBefore(q.Strategy, items[i-1], *it) {
+		if i > 0 && candidateOrderedBefore(q.Strategy, *it, items[i-1]) {
 			sorted = false
 		}
 	}

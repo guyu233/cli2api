@@ -75,9 +75,29 @@ func BenchmarkPickRouteAdaptive(b *testing.B) {
 	}
 }
 
-// Canvas priority routes sort candidates by member priority in the pool and
-// again inside core/route, so this benchmark is the guard for that ordering
-// work at small, typical and large pool sizes.
+func TestPriorityResolverRunsOncePerReadyAccount(t *testing.T) {
+	p := benchPickRoutePool(8)
+	calls := map[string]int{}
+	q := RouteQuery{PublicModel: "glm-5.3", StrategyOverride: AggregationStrategyPriority,
+		PriorityResolver: func(item Item) int {
+			calls[item.ID]++
+			if item.ID == "acc-07" {
+				return 0
+			}
+			return 1
+		},
+	}
+	if got, ok := p.PickRoute(q); !ok || got.ID != "acc-07" || len(calls) != 8 {
+		t.Fatalf("pick=%s calls=%v", got.ID, calls)
+	}
+	for id, count := range calls {
+		if count != 1 {
+			t.Fatalf("%s resolved %d times", id, count)
+		}
+	}
+}
+
+// Cover the cost of priority resolution, ordering and in-tier selection.
 func BenchmarkPickRouteAggregationPriority(b *testing.B) {
 	for _, n := range []int{8, 32, 128} {
 		b.Run(fmt.Sprintf("accounts=%d", n), func(b *testing.B) {
