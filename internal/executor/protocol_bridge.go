@@ -60,7 +60,7 @@ func (e ChatExecutor) nativeAnthropicCapable(ctx context.Context, item Item, mod
 
 func (e ChatExecutor) nativeAnthropicRouteLoop(ctx context.Context, req translate.ChatRequest, prefer, providerFilter string, stream bool) routeLoop {
 	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
-	loop.eligible = func(item Item) bool { return e.nativeAnthropicCapable(ctx, item, req.Model, stream) }
+	loop.eligible = func(item Item) bool { return e.nativeAnthropicCapable(ctx, item, loop.attemptModel(item, req), stream) }
 	if loop.plan != nil {
 		e.applyAggregateAttemptBudget(&loop, req.Model)
 	} else {
@@ -77,12 +77,63 @@ func (e ChatExecutor) HasNativeAnthropicRoute(ctx context.Context, req translate
 		return false
 	}
 	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
-	loop.eligible = func(item Item) bool { return e.nativeAnthropicCapable(ctx, item, req.Model, true) }
+	loop.eligible = func(item Item) bool {
+		return e.nativeAnthropicCapable(ctx, item, loop.attemptModel(item, req), req.Stream)
+	}
 	query := e.routeQuery(loop.prefer, loop.providerFilter, loop.regionFilter, req.Model, loop.allowed, nil, loop.eligible, loop.plan)
 	if loop.plan != nil && loop.plan.lockSeatGroup > 0 {
 		query = applyFirstSeatLock(query, loop.plan)
 	}
 	return e.Pool.LenRoute(query) > 0
+}
+
+// ResponsesRouteHints checks the same ready set and priority tier for all
+// transports. A lower-priority Messages seat must not commandeer a request
+// merely because it implements the bridge. A chat fallback requires a real
+// implementation; an unconvertible Messages-only account isn't one.
+type ResponsesRouteHints struct {
+	Bridge, Native, Chat          bool
+	AnyNative, AnyBridge, AnyChat bool
+}
+
+func (e ChatExecutor) ResponsesRouteHints(ctx context.Context, req translate.ChatRequest, prefer, providerFilter string) ResponsesRouteHints {
+	var hints ResponsesRouteHints
+	if e.Providers == nil || e.Pool == nil {
+		return hints
+	}
+	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
+	q := e.routeQuery(loop.prefer, loop.providerFilter, loop.regionFilter, req.Model, loop.allowed, nil, nil, loop.plan)
+	if loop.plan != nil && loop.plan.lockSeatGroup > 0 {
+		q = applyFirstSeatLock(q, loop.plan)
+	}
+	top := int(^uint(0) >> 1)
+	pinned := false
+	for _, item := range e.Pool.ReadyItems(q) {
+		model := loop.attemptModel(item, req)
+		native := e.nativeResponsesCapable(ctx, item, model)
+		bridge := e.nativeAnthropicCapable(ctx, item, model, req.Stream)
+		a, _ := e.Providers.Get(itemProvider(item))
+		chat := a.Chat != nil || !isInProcessItem(item)
+		hints.AnyChat = hints.AnyChat || chat
+		hints.AnyNative = hints.AnyNative || native
+		hints.AnyBridge = hints.AnyBridge || bridge
+		priority := 0
+		if q.PriorityResolver != nil {
+			priority = q.PriorityResolver(item)
+		}
+		pin := item.ID == loop.prefer && loop.prefer != ""
+		if priority > top || (priority == top && pinned && !pin) {
+			continue
+		}
+		if priority < top || pin {
+			top, pinned = priority, pin
+			hints.Native, hints.Bridge, hints.Chat = false, false, false
+		}
+		hints.Native = hints.Native || native
+		hints.Bridge = hints.Bridge || bridge
+		hints.Chat = hints.Chat || (!native && !bridge && chat)
+	}
+	return hints
 }
 
 func callNativeAnthropicNonStream(ctx context.Context, adapter providers.Adapter, item Item, raw json.RawMessage, req translate.ChatRequest, options providers.RequestOptions) (body json.RawMessage, resolved providers.ResolvedChat, err error) {
@@ -202,10 +253,17 @@ func (e ChatExecutor) NativeAnthropicResponsesNonStream(ctx context.Context, req
 		anthropicReq.Model = model
 		started := time.Now()
 		anthropicBody, resolved, callErr := callNativeAnthropicNonStream(attemptCtx, adapter, item, anthropicRaw, anthropicReq, providers.RequestOptions{Model: model})
+		// Observe the timeout before cleanup: cancel() sets Err even when
+		// an adapter returned its own cancellation, not a timer expiry.
+		timedOut := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 		if cancel != nil {
 			cancel()
 		}
-		if callErr != nil && requestCtx.Err() == nil && errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
+		if requestCtx.Err() != nil {
+			// Some adapters return a late success after the caller disconnects.
+			// Do not bind the session, mark the account or start a retry.
+			callErr = requestCtx.Err()
+		} else if errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
 			// The whole route ran out of wall-clock budget. Record the attempt
 			// and stop without cooling the account: slowness is not a failure
 			// signal, and no further candidate may start after the deadline.
@@ -218,7 +276,7 @@ func (e ChatExecutor) NativeAnthropicResponsesNonStream(ctx context.Context, req
 			})
 			return NativeResponseResult{AttemptCount: i + 1, AccountID: item.ID, Provider: item.Provider}, NewExecutionError(classified, routeCtx.Err())
 		}
-		if callErr != nil && ctx.Err() == nil && attemptCtx.Err() != nil && (errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled)) {
+		if callErr != nil && ctx.Err() == nil && timedOut && (errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled)) {
 			callErr = fmt.Errorf("%w: upstream did not finish within %s", providers.ErrNonStreamTimeout, e.NonStreamTimeout)
 		}
 		if callErr == nil {
@@ -297,8 +355,8 @@ func (e ChatExecutor) NativeAnthropicResponsesStream(ctx context.Context, req tr
 		if loop.wallClockExpired() {
 			// The route budget is gone before this attempt started. A streaming
 			// bridge keeps the caller's context for the body, so the budget is
-			// enforced here and by the capped head deadline below instead of by
-			// canceling a context the relay still reads from.
+			// enforced before a retry rather than by canceling a context the
+			// relay still reads from.
 			classified := routeDeadlineClassified()
 			return StreamResult{AttemptCount: loop.index}, NewExecutionError(classified, context.DeadlineExceeded)
 		}

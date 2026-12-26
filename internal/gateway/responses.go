@@ -95,40 +95,29 @@ func (h *Handler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 		// body and parsing that copy again.
 		execution.ResponseToolNames = execution.NativeRequest.ToolNames()
 	}
-	// Responses → Anthropic is a direct single-hop conversion. When an
-	// Anthropic-native route is available, convert before routing. A body that
-	// cannot survive the hop must not fail the whole request: another candidate
-	// may speak Responses natively or serve the chat form, so the bridge is
-	// skipped and the normal negotiation below decides. Only a request that no
-	// other path can carry is rejected here.
-	if h.Executor.HasNativeAnthropicRoute(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter) {
-		// resolveResponsesState materialized previous_response_id
-		// and conversation history into resolvedBody; the direct bridge now
-		// sees a self-contained request.
-		if _, convErr := translate.ResponsesToAnthropicMessagesRequest(resolvedBody, execution.PublicModel); convErr != nil {
-			if compatErr != nil && !h.Executor.HasNativeResponsesRoute(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter) {
-				h.finishCompatibility(execution, "", execution.ProviderFilter, "", accounts.RequestStatusError, 0, nil, convErr, 0, "")
-				WriteCapabilityError(w, convErr)
-				return
-			}
-		} else {
+	// Inspect the ready set once. Prefer the selected tier's original wire;
+	// don't let a bridge on a later seat override priority or a session pin.
+	hints := h.Executor.ResponsesRouteHints(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter)
+	execution.UseNativeResponses = hints.Native
+	if hints.AnyBridge && (hints.Bridge && !hints.Chat || compatErr != nil) && !hints.Native {
+		if _, convErr := translate.ResponsesToAnthropicMessagesRequest(resolvedBody, execution.PublicModel); convErr == nil {
 			execution.UseNativeAnthropicBridge = true
 			execution.NativeAnthropicRaw = resolvedBody
+		} else if !hints.AnyNative && (compatErr != nil || !hints.AnyChat) {
+			h.finishCompatibility(execution, "", execution.ProviderFilter, "", accounts.RequestStatusError, 0, nil, convErr, 0, "")
+			WriteCapabilityError(w, convErr)
+			return
 		}
 	}
-	// PreferNativeResponses is only a non-stream optimization hint for translatable
-	// requests; native capability never narrows routing candidates there.
-	if !execution.UseNativeAnthropicBridge {
-		if compatErr != nil {
-			if !h.Executor.HasNativeResponsesRoute(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter) {
-				writeErr(w, http.StatusBadRequest, "unsupported_request", "this Responses request requires a native Responses adapter")
-				return
-			}
-			execution.RequireNativeResponses = true
-			execution.UseNativeResponses = true
-		} else {
-			execution.UseNativeResponses = h.Executor.PrefersNativeResponses(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter)
+	if !execution.UseNativeAnthropicBridge && (compatErr != nil || (hints.Bridge && !hints.Chat && hints.AnyNative)) {
+		if !hints.AnyNative && !h.Executor.HasNativeResponsesRoute(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter) {
+			err := errors.New("this Responses request requires a native Responses adapter")
+			h.finishCompatibility(execution, "", execution.ProviderFilter, "", accounts.RequestStatusError, 0, nil, err, 0, "")
+			writeErr(w, http.StatusBadRequest, "unsupported_request", err.Error())
+			return
 		}
+		execution.RequireNativeResponses = true
+		execution.UseNativeResponses = true
 	}
 	w.Header().Set("X-Request-Id", execution.RequestID)
 	if execution.Request.Stream {

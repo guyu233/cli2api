@@ -33,22 +33,26 @@ func (w FlushWriter) Flush() {
 
 // RelayStats is accounting observed while relaying an upstream SSE body.
 type RelayStats struct {
-	PromptTokens     *int
-	CompletionTokens *int
-	CacheReadTokens  *int
-	CacheWriteTokens *int
-	CachedTokens     *int
-	ReasoningTokens  *int
-	UsageSource      string
-	Credits          *float64
-	ConsumedCredits  *float64
-	Model            string
-	FinishReason     string
-	FirstTokenAt     *time.Time
-	SSEEventCount    int
-	BytesRead        int64
-	LastEvent        string
-	SawDone          bool
+	PromptTokens           *int
+	CompletionTokens       *int
+	CacheReadTokens        *int
+	CacheWriteTokens       *int
+	CachedTokens           *int
+	ReasoningTokens        *int
+	UsageSource            string
+	Credits                *float64
+	ConsumedCredits        *float64
+	Model                  string
+	FinishReason           string
+	FirstTokenAt           *time.Time
+	SSEEventCount          int
+	BytesRead              int64
+	LastEvent              string
+	SawDone                bool
+	SawUpstreamDone        bool
+	GatewaySynthesizedDone bool
+	SawOutput              bool
+	DoneBeforeFinish       bool
 }
 
 // MergeUsage copies the non-nil accounting fields from incoming onto stats,

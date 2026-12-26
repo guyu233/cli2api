@@ -20,7 +20,14 @@ func DeltaFinishReason(line string) string {
 	if json.Unmarshal([]byte(payload), &parsed) != nil || len(parsed.Choices) == 0 {
 		return ""
 	}
-	return parsed.Choices[0].FinishReason
+	// Multiple choices can finish in one frame; a non-empty reason on any
+	// choice is the turn's terminal signal for relay accounting.
+	for _, choice := range parsed.Choices {
+		if choice.FinishReason != "" {
+			return choice.FinishReason
+		}
+	}
+	return ""
 }
 
 // DeltaHasToken reports whether an OpenAI chat SSE data line carries visible
@@ -42,8 +49,13 @@ func DeltaHasToken(line string) bool {
 	if json.Unmarshal([]byte(payload), &parsed) != nil || len(parsed.Choices) == 0 {
 		return false
 	}
-	delta := parsed.Choices[0].Delta
-	return jsonHasText(delta.Content) || jsonHasText(delta.ReasoningContent) || jsonHasArray(delta.ToolCalls)
+	for _, choice := range parsed.Choices {
+		delta := choice.Delta
+		if jsonHasText(delta.Content) || jsonHasText(delta.ReasoningContent) || jsonHasArray(delta.ToolCalls) {
+			return true
+		}
+	}
+	return false
 }
 
 func jsonHasText(raw json.RawMessage) bool {

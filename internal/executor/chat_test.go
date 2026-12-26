@@ -1337,6 +1337,36 @@ func TestObserveStreamFailureLeavesHealthyAccountAlone(t *testing.T) {
 	}
 }
 
+func TestIncompleteStreamQuarantinesOnlyAttemptedModelAndForgetsSticky(t *testing.T) {
+	pool := NewPool(nil, nil)
+	pool.Upsert(Item{ID: "bad", Provider: "custom", Region: "global", Models: []string{"m", "other"}})
+	pool.Upsert(Item{ID: "peer", Provider: "workbuddy", Region: "global", Models: []string{"m"}})
+	ex := NewChatExecutor(pool, "")
+	ex.SessionAffinity = NewSessionAffinity(time.Hour, 16)
+	ex.SessionAffinity.Bind("sess-incomplete", "bad")
+
+	ctx := WithSessionKey(context.Background(), "sess-incomplete")
+	ex.ObserveStreamFailure(ctx, translate.ChatRequest{Model: "m"}, "bad", StreamIncompleteError(), "m")
+
+	if _, ok := ex.SessionAffinity.Get("sess-incomplete"); ok {
+		t.Fatal("incomplete stream must clear the sticky binding")
+	}
+	bad, ok := pool.ByID("bad")
+	if !ok {
+		t.Fatal("failed account disappeared")
+	}
+	if !bad.DownUntil.IsZero() || itemModelDown(bad, RouteQuery{PublicModel: "other"}, time.Now()) {
+		t.Fatalf("incomplete stream must not cool the account or its sibling model: %+v", bad)
+	}
+	if !itemModelDown(bad, RouteQuery{PublicModel: "m"}, time.Now()) {
+		t.Fatalf("incomplete stream must temporarily quarantine only the attempted model: %+v", bad)
+	}
+	picked, ok := pool.PickRoute(RouteQuery{PublicModel: "m"})
+	if !ok || picked.ID != "peer" {
+		t.Fatalf("retry route = %q, want peer", picked.ID)
+	}
+}
+
 func TestObserveStreamFailureForgetsStickyBinding(t *testing.T) {
 	pool := NewPool([]string{"http://127.0.0.1:1"}, []string{"acc-quota"})
 	pool.Upsert(Item{ID: "acc-quota", Provider: "qoder", Region: "global", Models: []string{"glm-5.3"}})

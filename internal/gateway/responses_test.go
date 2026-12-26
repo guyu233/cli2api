@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/caigee-cmd/cli2api/internal/accounts"
+	"github.com/caigee-cmd/cli2api/internal/executor"
 )
 
 func TestRelayOpenAIStreamDoneSurvivesUsageReplacement(t *testing.T) {
@@ -159,6 +160,18 @@ func TestResponsesTerminalReasons(t *testing.T) {
 	}
 }
 
+func TestStreamTerminalWriteResultSeparatesRelayErrorsFromClientWrites(t *testing.T) {
+	if got := streamTerminalWriteResult(nil); got != "completed" {
+		t.Fatalf("clean terminal result = %q", got)
+	}
+	if got := streamTerminalWriteResult(executor.StreamIncompleteError()); got != "error_frame_written" {
+		t.Fatalf("semantic relay result = %q", got)
+	}
+	if got := streamTerminalWriteResult(newStreamWriteError(errors.New("broken pipe"))); got != "client_write_failed" {
+		t.Fatalf("client write result = %q", got)
+	}
+}
+
 func TestRelayOpenAIStreamSalvagesFinishReasonWithoutDone(t *testing.T) {
 	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
@@ -167,8 +180,8 @@ func TestRelayOpenAIStreamSalvagesFinishReasonWithoutDone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if !stats.SawDone {
-		t.Fatalf("expected SawDone=true")
+	if !stats.SawDone || stats.SawUpstreamDone || !stats.GatewaySynthesizedDone {
+		t.Fatalf("terminal origin was not distinguished: %+v", stats)
 	}
 	if !strings.Contains(rec.Body.String(), "data: [DONE]") {
 		t.Fatalf("expected data: [DONE] in output: %s", rec.Body.String())

@@ -163,8 +163,12 @@ func TestResponsesMixedPoolServesNativeResponsesWhenAnthropicBridgeCannotConvert
 	if got := anthBridge.calls.Load(); got != 0 {
 		t.Fatalf("anthropic bridge calls = %d, want 0 for a request it cannot convert", got)
 	}
-	if total := respChat.total() + anthChat.total(); total != 1 {
-		t.Fatalf("upstream chat generations = %d, want 1", total)
+	if total := respChat.total() + anthChat.total(); total != 0 || respNative.calls.Load() != 1 || !strings.Contains(rec.Body.String(), `"text":"native"`) {
+		t.Fatalf("expected one lossless native generation, got native=%d chat=%d body=%s", respNative.calls.Load(), total, rec.Body.String())
+	}
+	stream := postResponses(t, h, `{"model":"m","input":"hi","stream":true}`)
+	if stream.Code != 200 || respNative.calls.Load() != 2 || !strings.Contains(stream.Body.String(), "response.completed") {
+		t.Fatalf("native mixed stream: %d %s", stream.Code, stream.Body.String())
 	}
 }
 

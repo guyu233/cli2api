@@ -434,6 +434,23 @@ func (h *Handler) recordStreamDiagnostic(requestID string, response *http.Respon
 		diagnostic.CancellationSource = "completed"
 	}
 	h.Recorder.StreamDiagnostic(diagnostic)
+	log.Printf("stream diagnostic request_id=%q upstream_status=%v events=%d bytes=%d upstream_done=%t gateway_synthesized_done=%t client_done=%t finish_reason=%q output=%t done_before_finish=%t terminal_write=%q cancel_source=%q relay_error=%q",
+		requestID, optionalInt(diagnostic.UpstreamStatus), stats.SSEEventCount, stats.BytesRead, stats.SawUpstreamDone, stats.GatewaySynthesizedDone, stats.SawDone,
+		stats.FinishReason, stats.SawOutput, stats.DoneBeforeFinish, streamTerminalWriteResult(relayErr), diagnostic.CancellationSource, diagnostic.RelayError)
+}
+
+func streamTerminalWriteResult(err error) string {
+	if err == nil {
+		return "completed"
+	}
+	var writeErr *StreamRelayWriteError
+	if errors.As(err, &writeErr) {
+		return "client_write_failed"
+	}
+	// Relay semantic errors are returned after their structured SSE error was
+	// written successfully. They describe an incomplete upstream stream, not a
+	// failed write to the client.
+	return "error_frame_written"
 }
 
 func ptrInt(value int) *int { return &value }

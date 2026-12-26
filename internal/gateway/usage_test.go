@@ -60,6 +60,7 @@ func TestRelayOpenAIStreamUsageSourceDefaultDoesNotRewriteClientFrames(t *testin
 	}
 	// An explicit provider source still wins over the default.
 	explicit := strings.Join([]string{
+		`data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}`,
 		`data: {"id":"1","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"source":"provider"}}`,
 		`data: [DONE]`,
 		"",
