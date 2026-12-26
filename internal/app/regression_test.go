@@ -23,6 +23,10 @@ import (
 func regressionApp(t *testing.T) *app.App {
 	t.Helper()
 	a := app.New(config.Config{ProxyAPIKey: "old-key", QoderHome: t.TempDir(), DataDir: t.TempDir(), RuntimeDir: t.TempDir()})
+	// Let boot-time RefreshAll finish before a test inserts or replaces pool
+	// state; otherwise a delayed startup pass can observe the test account and
+	// overwrite its synthetic health under load.
+	a.WaitForInitialRefreshForTest()
 	t.Cleanup(func() { _ = a.Close() })
 	return a
 }
@@ -203,7 +207,7 @@ func TestSaturatedPoolWaitsWithoutLocalRateLimit(t *testing.T) {
 					t.Fatalf("saturated account produced local 429: body=%s", got.Body.String())
 				}
 				if got.Header().Get("Retry-After") != "" {
-					t.Fatalf("saturated account produced synthetic Retry-After=%q", got.Header().Get("Retry-After"))
+					t.Fatalf("saturated account produced synthetic Retry-After=%q status=%d body=%s", got.Header().Get("Retry-After"), got.Code, got.Body.String())
 				}
 				item, _ := a.Pool.ByID(account.ID)
 				if !item.DownUntil.IsZero() {
