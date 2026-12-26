@@ -220,7 +220,7 @@ func TestPruneSQLiteBackupsRemovesDeployCutoverResidue(t *testing.T) {
 	dir := t.TempDir()
 	keepName := "qoder-20261220T010203.000000000Z.db"
 	dropName := "qoder.db.pre-v0821-20261220-132613"
-	for _, name := range []string{keepName, dropName, "qoder.db.pre-old.db-wal", "operator-notes.txt"} {
+	for _, name := range []string{keepName, keepName + "-wal", keepName + "-shm", dropName, "qoder.db.pre-old.db-wal", "operator-notes.txt", "operator.db-wal", "operator.db-shm"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -239,10 +239,10 @@ func TestPruneSQLiteBackupsRemovesDeployCutoverResidue(t *testing.T) {
 	if !got[keepName] {
 		t.Fatalf("missing official backup %s (%v)", keepName, got)
 	}
-	if !got["operator-notes.txt"] {
+	if !got["operator-notes.txt"] || !got["operator.db-wal"] || !got["operator.db-shm"] {
 		t.Fatalf("pruned unrelated operator file (%v)", got)
 	}
-	if got[dropName] || got["qoder.db.pre-old.db-wal"] {
+	if got[dropName] || got["qoder.db.pre-old.db-wal"] || got[keepName+"-wal"] || got[keepName+"-shm"] {
 		t.Fatalf("deploy residue still present (%v)", got)
 	}
 }

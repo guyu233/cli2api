@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,10 +80,7 @@ func (s *Store) createVerifiedBackup(ctx context.Context, directory string, keep
 	published = true
 	verification.Path = finalPath
 	verification.VerifiedAt = time.Now().UTC()
-	if keep <= 0 {
-		keep = 3
-	}
-	if err := pruneSQLiteBackups(directory, keep); err != nil {
+	if err := s.pruneAfterBackup(ctx, directory, keep, name); err != nil {
 		return accounts.Backup{}, sqliteBackupVerification{}, err
 	}
 	return accounts.Backup{Name: name, Path: finalPath, CreatedAt: createdAt}, verification, nil
@@ -193,45 +190,60 @@ func sqliteBackupReadOnlyDSN(path string) string {
 	return uri.String() + "?mode=ro&immutable=1"
 }
 
-func pruneSQLiteBackups(directory string, keep int) error {
+// Both update and schema snapshots share a directory with the evidence checked
+// on every secure startup. A schema snapshot may run before migration 049, so
+// distinguish an absent backup_path column from an error reading the marker.
+func (s *Store) pruneAfterBackup(ctx context.Context, directory string, keep int, published string) error {
+	if keep <= 0 {
+		keep = 3
+	}
+	var hasPath bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('secret_migration_state') WHERE name = 'backup_path'
+	)`).Scan(&hasPath); err != nil {
+		return fmt.Errorf("check migration evidence before pruning: %w", err)
+	}
+	var evidence string
+	if hasPath {
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT backup_path FROM secret_migration_state WHERE id = 1), '')`).Scan(&evidence); err != nil {
+			return fmt.Errorf("read migration evidence before pruning: %w", err)
+		}
+	}
+	return pruneSQLiteBackups(directory, keep, published, filepath.Base(evidence))
+}
+
+func pruneSQLiteBackups(directory string, keep int, protected ...string) error {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("list sqlite backups: %w", err)
 	}
-	type candidate struct {
-		name string
-	}
-	backups := make([]candidate, 0, len(entries))
+	// ReadDir sorts by filename, which includes the fixed-width UTC timestamp.
+	// Reserve slots for the published snapshot and active evidence first. They
+	// must both survive even with keep=1 or a backwards clock adjustment.
+	backups := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		// Deploy cutover dumps (qoder.db.pre-*) and leftover WAL sidecars are
-		// not Backup() outputs; drop them so /data/backups cannot silently
-		// grow to hundreds of megabytes across releases.
+		if slices.Contains(protected, name) {
+			keep--
+			continue
+		}
 		if isDeployCutoverResidue(name) {
 			if err := os.Remove(filepath.Join(directory, name)); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("prune deploy residue %s: %w", name, err)
 			}
 			continue
 		}
-		if !sqliteBackupNamePattern.MatchString(name) {
-			if !sqliteEncryptedBackupNamePattern.MatchString(name) {
-				continue
-			}
+		if sqliteBackupNamePattern.MatchString(name) || sqliteEncryptedBackupNamePattern.MatchString(name) {
+			backups = append(backups, name)
 		}
-		backups = append(backups, candidate{name: name})
 	}
-	// Names embed a fixed-width UTC timestamp; sorting by name keeps the
-	// newest backup even when mtimes were altered by a copy or backup tool.
-	sort.Slice(backups, func(i, j int) bool { return backups[i].name > backups[j].name })
-	if len(backups) <= keep {
-		return nil
-	}
-	for _, backup := range backups[keep:] {
-		if err := os.Remove(filepath.Join(directory, backup.name)); err != nil {
-			return fmt.Errorf("prune sqlite backup %s: %w", backup.name, err)
+	keep = min(len(backups), max(0, keep))
+	for _, name := range backups[:len(backups)-keep] {
+		if err := os.Remove(filepath.Join(directory, name)); err != nil {
+			return fmt.Errorf("prune sqlite backup %s: %w", name, err)
 		}
 	}
 	return nil
@@ -244,5 +256,8 @@ func isDeployCutoverResidue(name string) bool {
 	if strings.HasPrefix(name, "qoder.db.bak") {
 		return true
 	}
-	return strings.HasSuffix(name, ".db-shm") || strings.HasSuffix(name, ".db-wal")
+	// Only remove WAL sidecars belonging to an official snapshot. A file
+	// such as operator.db-wal may still be part of a live SQLite database.
+	base, suffix, ok := strings.Cut(name, ".db-")
+	return ok && (suffix == "shm" || suffix == "wal") && sqliteBackupNamePattern.MatchString(base+".db")
 }
