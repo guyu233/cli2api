@@ -187,10 +187,21 @@ func topAggPriorityTier(cands []Candidate) []Candidate {
 	return cands[:end]
 }
 
+// candidateOrderedBefore is the order a strategy consumes candidates in:
+// (AggPriority asc, ID asc) for canvas priority so the top tier is a contiguous
+// prefix, plain ID order for every other strategy.
+func candidateOrderedBefore(strategy Strategy, prev, next Candidate) bool {
+	if strategy == StrategyAggPriority && prev.AggPriority != next.AggPriority {
+		return prev.AggPriority < next.AggPriority
+	}
+	return prev.ID < next.ID
+}
+
 func filterCandidates(q Query, items []Candidate) []Candidate {
-	// Fast path: when every input is admissible and already ID-sorted (the
-	// executor Pool projects pre-filtered, ID-sorted candidates), return the
-	// input slice directly instead of copying and re-sorting on every pick.
+	// Fast path: when every input is admissible and already in the order the
+	// strategy consumes (the executor Pool projects pre-filtered, ordered
+	// candidates), return the input slice directly instead of copying and
+	// re-sorting on every pick.
 	allMatch := true
 	sorted := true
 	for i := range items {
@@ -202,7 +213,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 			allMatch = false
 			break
 		}
-		if i > 0 && items[i-1].ID > it.ID {
+		if i > 0 && !candidateOrderedBefore(q.Strategy, items[i-1], *it) {
 			sorted = false
 		}
 	}
@@ -212,7 +223,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 		}
 		out := make([]Candidate, len(items))
 		copy(out, items)
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, out[i], out[j]) })
 		return out
 	}
 	out := make([]Candidate, 0, len(items))
@@ -231,7 +242,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 		}
 		out = append(out, it)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, out[i], out[j]) })
 	return out
 }
 
