@@ -15,7 +15,7 @@ Bench numbers in [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) are the published basel
 
 ## Baseline environment
 
-Every number in this file was measured on one reference host. Absolute values move with CPU, clock, and Go version, so re-measure before comparing a change against them.
+The first run below was measured on a development host, not a resource-constrained server. For single-user acceptance use a 2 CPU / 1600 MiB container limit, normal GC, a fixed seed and identical loopback mock upstream. Run the 1/4/8 account × 1/4/16 worker matrix five times and record median, range, sample count, CPU, RSS, goroutines, lost logs and call counts. Collect idle, steady, slow-reader, disconnect, long-context and dashboard-refresh runs separately. Use a real HTTP client to time the first *content* event (ignore comments, role-only deltas and usage). The in-memory benchmark below times the first write, not that event, and does not measure sockets, persistence or vendor latency.
 
 | Item | Value (2026-12-26 baseline) |
 |------|------------------------------|
@@ -97,7 +97,23 @@ Reading the table: allocations per request grow with the account count on every 
 
 Keep the raw `go test -bench` output of both runs and compare them with `benchstat`; the CI gate `scripts/check-benchstat.sh` does this for the hot-path packages listed in `scripts/bench-hot-paths.txt`. For the end-to-end baseline, only compare runs with the same `lat-batch` and the same host.
 
-A single end-to-end run on the reference host is noisy: five repeats of `accounts=4/concurrency=4/chat-stream-200` spread from 57.7 to 65.6 µs/op and `accounts=4/concurrency=16/messages-stream` from 39.7 to 44.7 µs/op, so one run can differ from the baseline by more than 20% in either direction. Use `-count=5` and `benchstat` for any claim about a change, and treat allocation counts (`allocs/op`, `B/op`) as the stable signal: they did not move at all between the 2026-12-26 baseline and the first protocol-correctness batch.
+A single end-to-end run on the reference host is noisy: five repeats of `accounts=4/concurrency=4/chat-stream-200` spread from 57.7 to 65.6 µs/op and `accounts=4/concurrency=16/messages-stream` from 39.7 to 44.7 µs/op, so one run can differ from the baseline by more than 20% in either direction. Use `-count=5` and `benchstat` for any claim about a change, and treat allocation counts (`allocs/op`, `B/op`) as the stable signal: allocation counts were broadly stable across the two runs. A single sample is not a statistical regression test.
+
+### Local routing measurements (2026-12-26)
+
+`BenchmarkPickRouteAggregationPriority` with four interleaved tiers, median of five runs on the host above. Initial 200 ms runs compared with 150 ms runs after ordering and one resolver call per candidate. These are local measurements, not matched CI results. The tests cover pinning, tier precedence, cooldown, regional filtering, weighted selection and an explicit resolver call count.
+
+| Ready accounts | Initial µs/op | Final µs/op | Initial → final B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| 8 | 6.68 | 4.49 | 3304 → 24 | 9 → 1 |
+| 32 | 30.44 | 15.58 | 11240 → 24 | 9 → 1 |
+| 128 | 137.03 | 69.78 | 44021 → 31 | 9 → 1 |
+
+`BenchmarkPickRoutePreferAccount` (64 accounts) now reports 0 allocations, down from 1 (896 bytes) with the previous scan and copy.
+
+### Catalog projection
+
+`go test ./internal/gateway -run '^$' -bench BenchmarkCatalogProjection -benchmem -benchtime=150ms -count=5` uses the Gemini list handler, one synthetic adapter and initialized model rows. Median of five local samples: 100 rows 740 → 193 µs/op (1623 → 531 allocations); 1000 rows 5.49 → 2.07 ms/op (16048 → 5042 allocations). The capability snapshot lasts one request, not the lifetime of a model list or an API key.
 
 ## Bench (reference)
 

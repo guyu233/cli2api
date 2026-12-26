@@ -90,6 +90,7 @@ last-updated: 2026-12-26
 | R70 | 固定版本 refresh 累计发布说明 | 发布正确性 | 已完成 |
 | R71 | 请求指标口径统一、路由契约测试与网关基线 | 可观测/契约 | 本地完成 |
 | R72 | 非流式 Responses 单次生成、bridge 降级与路由总时限 | 协议正确性 | 本地完成 |
+| R73 | OpenAI Chat 流完成状态与诊断 | 协议正确性 | 本地完成 |
 
 ---
 
@@ -364,7 +365,7 @@ last-updated: 2026-12-26
 - **问题**：生产升级时镜像 digest 刷新和大资产下载会超过 15 分钟 prepare 窗口；旧 `docker inspect` 只确认镜像 ID，难以确认同标签刷新是否成功。
 - **方案**：每次升级前生成带 SHA-256 与 `PRAGMA integrity_check` 的 SQLite 备份；按 Release checksum manifest 校验宿主 updater；镜像拉取后执行 updater Apply，并保留健康检查失败自动回滚、`same_version_refresh` 和 `allow_downgrade`。
 - **验证**：2026-12-23 通过 Codex 内置浏览器读取生产 `/health` 与 `/ready`，均报告 `v0.8.20`、commit `84be412b245834de9df1adf2af1e3ac9b1612354`，ready 为 true。之前记录的成功升级和备份校验仍有效。
-- **状态**：固定版本升级和数据库备份已在 Linux 生产环境验收。公开部署说明中的线上故障回滚验收及 macOS/Windows 宿主验收仍待完成。
+- **状态**：Linux 固定版本升级和数据库备份已验证，2026-12-23 的 readiness 互锁故障触发过自动恢复（见 R69 和历史执行顺序）。该次恢复不能代替可重复的全流程回滚演练；macOS/Windows 宿主实机验收仍待完成。
 - **完成标准**：升级可在长时间网络操作下安全重试，数据库可回滚，容器只保留最新镜像，实际版本与发布资产一致。成功升级和故障回滚均须分别记录证据。
 
 ## R37 受限账号 `auto` 白名单和原生映射（本地完成）
@@ -620,9 +621,16 @@ last-updated: 2026-12-26
 - **验证**：`TestNativeResponsesNonStreamSkipsChatCallForNonNativeAccount`、`TestNativeResponsesNonStreamDoesNotFallBackToChatStreamWhenAdapterRejectsNative`、`TestNativeResponsesNonStreamKeepsSingleNativeGeneration`、`TestResponsesNonStreamFallbackGeneratesOnce`、`TestResponsesMixedPoolServesNativeResponsesWhenAnthropicBridgeCannotConvert`、`TestResponsesMixedPoolUsesAnthropicBridgeWhenConvertible`、`TestNativeAnthropicResponsesNonStreamHonorsRouteDeadline`、`TestNativeAnthropicResponsesStreamStopsWhenRouteBudgetExpired`。
 - **完成标准**：正常回退只产生一次上游生成；无法无损转换的请求不再被整体拒绝；bridge 在路由预算耗尽时停止且不冷却账号；流式路径行为不变。
 
+## R73 OpenAI Chat 流完成状态与诊断（本地完成）
+
+- **问题**：网关把收到 `[DONE]` 等同于模型正常完成；终止顺序错误（`[DONE]` 先于结束原因或先于有效输出）、空流或仅用量帧的流可能被当作成功，客户端随即报错并重试。已有的流诊断日志没有显示结束原因和有效输出标志，难以定位异常发生在哪一层。旧兼容行为中，带可见输出但缺少 `finish_reason` 且以 `[DONE]` 收尾的流仍应保持成功。
+- **方案**：OpenAI Chat relay 要求 `[DONE]` 之前已经观察到可见正文、推理或工具输出；若 `finish_reason` 出现在 `[DONE]` 之后、终止流为空或只有用量帧，则返回 `upstream_stream_incomplete` 并保留结构化流内错误。保留合法的缺失 `[DONE]` 收尾兼容路径（仅在已观察到有效输出和结束原因且工具参数完整时补齐），也保留“有可见输出、无 `finish_reason`、有 `[DONE]`”的旧客户端兼容路径。工具帧被归并或改写时仍以原始帧判断有效输出，避免 `tool_calls` 与 `finish_reason` 同帧时误判为空流。记录上游 `[DONE]`、网关补发 `[DONE]`、结束原因、有效输出、结束顺序、错误帧写入结果和中断来源；提交后失败不重放或拼接已发送内容。`upstream_stream_incomplete` 清除 sticky 绑定，并对实际尝试的账号/模型加 30 秒模型级冷却，使后续客户端重试可选到备用线路而不影响同账号其他模型。
+- **验证**：`TestRelayOpenAIStreamRequiresOrderedOutputFinishAndDone` 覆盖正常完成、缺结束原因但有输出、`[DONE]` 先于结束原因、`[DONE]` 先于输出、空终止流、无输出的结束帧和只有用量的结束流；`TestRelayOpenAIStreamToolCallWithFinishInSameChunk` 覆盖工具调用与结束原因同帧；`TestIncompleteStreamQuarantinesOnlyAttemptedModelAndForgetsSticky` 验证重试路由到备用账号且同账号其他模型不受影响；结束来源与实际写入结果有独立断言。现有 finish-reason 与 usage 同帧、工具流和多协议终态测试保持通过。
+- **限制**：本地可证明网关记录与发送行为；线上两次事件中缺少结束原因究竟来自上游、代理还是客户端解析，仍需对应原始结束帧诊断，当前未对生产做改动。
+
 ## 历史执行顺序
 
-R11、R12、R13、R14、R15、R16 和 R17 均已合入当前 `main` 并有相应测试或视觉记录。R36 的跨平台宿主验收仍待完成；其线上自动回滚路径已在 2026-12-23 的 readiness 互锁故障中实际触发并恢复健康，随后同一版本修复已通过生产托管 refresh 验收。R56–R69 已合入当前 `main` 并通过 CI；R69/R70 随本次 `v0.8.20` refresh 发布。R71 与 R72 在 `perf/full-dimension-optimization` 分支上完成并通过全量 `go test ./...`，尚未合入 `main`，也未做真实账号验收。
+R11、R12、R13、R14、R15、R16 和 R17 均已合入当前 `main` 并有相应测试或视觉记录。R36 的跨平台宿主验收仍待完成；其线上自动回滚路径已在 2026-12-23 的 readiness 互锁故障中实际触发并恢复健康，随后同一版本修复已通过生产托管 refresh 验收。R56–R69 已合入当前 `main` 并通过 CI；R69/R70 随本次 `v0.8.20` refresh 发布。R71–R73 在 `perf/full-dimension-optimization` 分支上实现并完成本地回归测试，将随该分支合并进入 `main`；跨平台 runner 的 CI 结果和真实账号验收仍需分别核实。
 
 ## 不在本计划内
 
