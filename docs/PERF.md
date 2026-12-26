@@ -97,6 +97,8 @@ Reading the table: allocations per request grow with the account count on every 
 
 Keep the raw `go test -bench` output of both runs and compare them with `benchstat`; the CI gate `scripts/check-benchstat.sh` does this for the hot-path packages listed in `scripts/bench-hot-paths.txt`. For the end-to-end baseline, only compare runs with the same `lat-batch` and the same host.
 
+A single end-to-end run on the reference host is noisy: five repeats of `accounts=4/concurrency=4/chat-stream-200` spread from 57.7 to 65.6 µs/op and `accounts=4/concurrency=16/messages-stream` from 39.7 to 44.7 µs/op, so one run can differ from the baseline by more than 20% in either direction. Use `-count=5` and `benchstat` for any claim about a change, and treat allocation counts (`allocs/op`, `B/op`) as the stable signal: they did not move at all between the 2026-12-26 baseline and the first protocol-correctness batch.
+
 ## Bench (reference)
 
 ```bash

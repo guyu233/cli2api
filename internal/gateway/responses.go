@@ -96,19 +96,25 @@ func (h *Handler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 		execution.ResponseToolNames = execution.NativeRequest.ToolNames()
 	}
 	// Responses → Anthropic is a direct single-hop conversion. When an
-	// Anthropic-native route is available, convert before routing and reject
-	// any field that cannot survive the hop rather than falling back to chat.
+	// Anthropic-native route is available, convert before routing. A body that
+	// cannot survive the hop must not fail the whole request: another candidate
+	// may speak Responses natively or serve the chat form, so the bridge is
+	// skipped and the normal negotiation below decides. Only a request that no
+	// other path can carry is rejected here.
 	if h.Executor.HasNativeAnthropicRoute(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter) {
 		// resolveResponsesState materialized previous_response_id
 		// and conversation history into resolvedBody; the direct bridge now
 		// sees a self-contained request.
 		if _, convErr := translate.ResponsesToAnthropicMessagesRequest(resolvedBody, execution.PublicModel); convErr != nil {
-			h.finishCompatibility(execution, "", execution.ProviderFilter, "", accounts.RequestStatusError, 0, nil, convErr, 0, "")
-			WriteCapabilityError(w, convErr)
-			return
+			if compatErr != nil && !h.Executor.HasNativeResponsesRoute(execution.Context, execution.Request, execution.Prefer, execution.ProviderFilter) {
+				h.finishCompatibility(execution, "", execution.ProviderFilter, "", accounts.RequestStatusError, 0, nil, convErr, 0, "")
+				WriteCapabilityError(w, convErr)
+				return
+			}
+		} else {
+			execution.UseNativeAnthropicBridge = true
+			execution.NativeAnthropicRaw = resolvedBody
 		}
-		execution.UseNativeAnthropicBridge = true
-		execution.NativeAnthropicRaw = resolvedBody
 	}
 	// PreferNativeResponses is only a non-stream optimization hint for translatable
 	// requests; native capability never narrows routing candidates there.

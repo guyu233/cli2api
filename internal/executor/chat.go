@@ -2789,6 +2789,11 @@ func (e ChatExecutor) chatInProcessStreamAttempt(ctx context.Context, item Item,
 	if nativeMode == nativeResponsesRequired && native != nil && adapter.NativeResponses == nil {
 		return StreamResult{}, Classified{}, providers.ErrUnsupported
 	}
+	if nativeMode == nativeResponsesPreferredNonStream && native != nil && adapter.NativeResponses == nil {
+		// The non-stream native path must not generate a chat stream it would
+		// discard; the gateway serves this request through ChatNonStream.
+		return StreamResult{AccountID: item.ID, Provider: item.Provider}, Classified{}, providers.ErrUnsupported
+	}
 	if nativeMode == nativeResponsesOff && adapter.Chat == nil && adapter.NativeAnthropic == nil {
 		return StreamResult{}, Classified{}, fmt.Errorf("provider %s does not implement chat", item.Provider)
 	}
@@ -3147,12 +3152,18 @@ func (e ChatExecutor) streamHTTPClient() *http.Client {
 //   - required: Responses requests that the chat form cannot carry. Only
 //     native-capable in-process accounts are candidates, still ordered by the
 //     plan's strategy and seat priority.
+//   - preferredNonStream: preferred mode for a non-stream Responses request. An
+//     account that cannot serve native Responses returns ErrUnsupported before
+//     any upstream call, because the gateway answers such a request through
+//     ChatNonStream. Spending a chat stream here would generate the answer
+//     twice and bind the session to an account that never served it.
 type nativeResponsesMode uint8
 
 const (
 	nativeResponsesOff nativeResponsesMode = iota
 	nativeResponsesPreferred
 	nativeResponsesRequired
+	nativeResponsesPreferredNonStream
 )
 
 // nativeResponsesCapable reports whether one pool item can speak native
@@ -3188,7 +3199,7 @@ func (e ChatExecutor) ChatStreamProxyNativeOnly(ctx context.Context, req transla
 }
 
 func (e ChatExecutor) NativeResponsesNonStream(ctx context.Context, req translate.ChatRequest, native *translate.NativeResponsesRequest, prefer, providerFilter string) (result NativeResponseResult, returnErr error) {
-	return e.nativeResponsesNonStream(ctx, req, native, prefer, providerFilter, nativeResponsesPreferred)
+	return e.nativeResponsesNonStream(ctx, req, native, prefer, providerFilter, nativeResponsesPreferredNonStream)
 }
 
 // NativeResponsesNonStreamOnly is the strict non-stream companion of
@@ -3322,6 +3333,14 @@ func (e ChatExecutor) chatStreamProxy(ctx context.Context, req translate.ChatReq
 				return StreamResult{AttemptCount: attempts, AccountID: accountID, Provider: provider}, pickErr
 			}
 			return StreamResult{}, pickErr
+		}
+		// A non-stream Responses request answers an account without native
+		// Responses through the gateway's ChatNonStream fallback. Report the
+		// capability miss before acquiring a slot or starting an attempt, so the
+		// answer is generated exactly once and no account is charged for a
+		// response that is thrown away.
+		if nativeMode == nativeResponsesPreferredNonStream && !e.nativeResponsesCapable(ctx, item, req.Model) {
+			return StreamResult{AccountID: item.ID, Provider: loop.resultProvider(item)}, providers.ErrUnsupported
 		}
 		// Re-check after selection: the heartbeat can MarkHeadersCommitted in
 		// the window between a prior failover continue and this new attempt.
