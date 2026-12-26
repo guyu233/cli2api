@@ -265,10 +265,15 @@ func (s *Store) SummarizeRequestUsage(ctx context.Context, from, to time.Time, a
 	}
 
 	// Totals: tokens, cache, requests/errors, latency and credit samples.
+	// The per-status counts feed CompletionRate; success_rate keeps its
+	// historical "not an error" meaning for existing clients.
 	totalRow := s.readHandle().QueryRowContext(ctx, `
 SELECT
 	  COUNT(*),
 	  COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0),
+	  COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0),
+	  COALESCE(SUM(CASE WHEN status = 'incomplete' THEN 1 ELSE 0 END), 0),
+	  COALESCE(SUM(CASE WHEN status = 'canceled' THEN 1 ELSE 0 END), 0),
 	  COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0),
 	  COALESCE(SUM(COALESCE(completion_tokens, 0)), 0),
 	  COALESCE(SUM(COALESCE(cache_read_tokens, 0)), 0),
@@ -280,6 +285,7 @@ FROM request_logs`+requestLogsCreditJoin+where, args...)
 	var avgLatency sql.NullFloat64
 	if err := totalRow.Scan(
 		&usage.Totals.Requests, &usage.Totals.Errors,
+		&usage.Totals.OK, &usage.Totals.Incomplete, &usage.Totals.Canceled,
 		&usage.Totals.PromptTokens, &usage.Totals.CompletionTokens, &usage.Totals.CacheHitTokens,
 		&avgLatency,
 		&usage.Totals.Credits, &usage.Totals.CreditSamples, &usage.Totals.CreditTokens,
@@ -295,6 +301,7 @@ FROM request_logs`+requestLogsCreditJoin+where, args...)
 	if usage.Totals.Requests > 0 {
 		usage.Totals.SuccessRate = float64(usage.Totals.Requests-usage.Totals.Errors) / float64(usage.Totals.Requests)
 	}
+	usage.Totals.CompletionRate = accounts.RequestCompletionRate(usage.Totals.OK, usage.Totals.Canceled, usage.Totals.Requests)
 	if usage.Totals.CreditSamples > 0 && usage.Totals.CreditTokens > 0 {
 		value := usage.Totals.Credits / (float64(usage.Totals.CreditTokens) / 1e6)
 		usage.Totals.CreditsPer1MTokens = &value

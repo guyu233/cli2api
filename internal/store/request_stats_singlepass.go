@@ -259,6 +259,7 @@ FROM request_logs`+requestLogsCreditJoin+requestLogsAccountJoin+where, args...)
 	if stats.Totals.Requests > 0 {
 		stats.Totals.SuccessRate = float64(stats.Totals.OK) / float64(stats.Totals.Requests)
 	}
+	stats.Totals.CompletionRate = accounts.RequestCompletionRate(stats.Totals.OK, stats.Totals.Canceled, stats.Totals.Requests)
 	stats.Latency.AvgMs = averagePtr(latencySum, latencyCount)
 	stats.Latency.TTFBAvgMs = averagePtr(ttfbSum, ttfbCount)
 	if len(totalLatencies) > 0 {

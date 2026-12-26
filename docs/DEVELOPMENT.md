@@ -80,6 +80,9 @@ go test ./internal/translate -bench='BenchmarkSanitizeChatToolNames|BenchmarkNat
 #   BenchmarkNativeResponsesToolNames               ~14 us/op  6.8 KB  122 allocs (120-turn body; reuses the parsed tools members)
 #   BenchmarkAnthropicStreamConversionLongText      ~2.9 ms/op ~2.13 MB 5348 allocs (200 KB completion; text not retained)
 
+# End-to-end gateway baseline (assembled server + in-process upstream; metrics, matrix and clock caveats in docs/PERF.md)
+go test ./internal/server -run '^$' -bench BenchmarkGatewayEndToEnd -benchmem -benchtime=300ms -count=1
+
 # Local pprof archive (gitignored): docs/PERF.md → artifacts/perf/
 # CLI2API_ENGINE is a no-op ModeV2 env: docs/MIGRATION.md
 # codec/legacy removed (W22); remaining checklist: docs/v2-delete-checklist.md

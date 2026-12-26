@@ -6,7 +6,7 @@ status: canonical
 read-when: 需要在“自己实现还是复用成熟方案”之间做判断时
 summary: 本轮实际核验过的开源 AI 网关及其可借鉴/不可照搬的设计；标注每个结论的核查深度。
 related: [docs/ARCHITECTURE_TARGET.md, docs/ARCHITECTURE_SUMMARY.md, docs/audit-report.md, docs/refactoring-plan.md]
-last-updated: 2026-12-23
+last-updated: 2026-12-26
 ---
 
 # 竞品与开源项目研究（2026-12-23）
@@ -136,3 +136,14 @@ CLI2API 与这些项目的关系不是“追赶功能”，而是“个人单用
 8. **额度必须参与候选过滤，全部候选耗尽时保持确定性错误。** Agent Router 的 E2E 测试把有额度优先、耗尽后切换和全耗尽 429 放进一个场景。CLI2API 应继续用 provider 提供的真实额度来过滤，不能靠无上游事实的预算推断。
 9. **健康状态变化应直接影响可选账号集合。** Helicone 与 Bifrost 的源码分别测试 health membership、stream fallback 边界；CLI2API 的 in-process Probe 恢复应维持有界、可取消，并确保旧结果不能覆盖更新状态。
 10. **注册表边界适合做成机械守卫。** One API 的 adapter 遍历测试和 New API 的 protocol golden tests 可作为测试形态参考；具体接口仍按 CLI2API `ProviderSpec`/adapter 约束实现。
+
+## 4. 本轮实测状态（2026-12-26）
+
+本轮**没有运行任何竞品**，上面各节的结论仍是 2026-12-23 的源码核验结果，不含实测数字。已经落地的是本项目自身的可复现基线：
+
+- 测量口径、账号与并发矩阵、指标定义和时钟限制见 [`docs/PERF.md`](PERF.md)。
+- CLI2API 的端到端网关基线（同机、进程内模拟上游、网关自身耗时）已记录在该文档，账号数 1/4/8、并发 1/4/16、五种工作负载。
+- 竞品对照只有在同一台主机、同一模拟上游行为、锁定版本与配置，并且只比较双方都支持的能力时才有意义；厂商自述数字（例如 Bifrost 的 5k RPS 开销）不作为对照基线。
+
+待测项（需要另行授权的环境）：四个对标项目的同机实测、真实账号的协议验收、生产环境的升级与回滚演练。模拟通过不等于上线通过。
+
