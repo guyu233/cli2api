@@ -30,6 +30,10 @@ func (p *Pool) pickViaCoreLocked(items []Item, cand []int, q RouteQuery, strateg
 		c := candidateFromRoutableItem(item, q, now, needFEFO)
 		if needAdaptive {
 			attachAdaptiveSample(&c, p, item, q, now)
+			// R28's expiring-credit urgency only reaches the live pick here:
+			// SelectStateful scores Adaptive / AggPriority candidates through
+			// AdaptiveScoreWithQuota, which reads Candidate.QuotaBoost.
+			c.QuotaBoost = adaptiveQuotaBoost(item, q, now)
 		}
 		if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
 			c.AggPriority = q.PriorityResolver(item)
