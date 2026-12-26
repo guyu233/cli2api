@@ -53,8 +53,11 @@ func (p *Pool) pickViaCoreLocked(items []Item, cand []int, q RouteQuery, strateg
 		cands = append(cands, c)
 	}
 	p.coreCands = cands
-	roll := adaptiveRandFloat64()
-	p.lastAdaptiveRoll = roll
+	roll := 0.0
+	if coreStrat == route.StrategyAdaptive || coreStrat == route.StrategyAggPriority {
+		roll = adaptiveRandFloat64()
+		p.lastAdaptiveRoll = roll
+	}
 	st := route.State{
 		LastID:       p.lastPicked[key],
 		LatchRegion:  p.lastRegion[key],

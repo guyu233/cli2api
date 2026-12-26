@@ -173,7 +173,7 @@ func topAggPriorityTier(cands []Candidate) []Candidate {
 // candidateOrderedBefore is the order a strategy consumes candidates in:
 // (AggPriority asc, ID asc) for canvas priority so the top tier is a contiguous
 // prefix, plain ID order for every other strategy.
-func candidateOrderedBefore(strategy Strategy, prev, next Candidate) bool {
+func candidateOrderedBefore(strategy Strategy, prev, next *Candidate) bool {
 	if strategy == StrategyAggPriority && prev.AggPriority != next.AggPriority {
 		return prev.AggPriority < next.AggPriority
 	}
@@ -196,7 +196,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 			allMatch = false
 			break
 		}
-		if i > 0 && candidateOrderedBefore(q.Strategy, *it, items[i-1]) {
+		if i > 0 && candidateOrderedBefore(q.Strategy, it, &items[i-1]) {
 			sorted = false
 		}
 	}
@@ -206,7 +206,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 		}
 		out := make([]Candidate, len(items))
 		copy(out, items)
-		sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, out[i], out[j]) })
+		sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, &out[i], &out[j]) })
 		return out
 	}
 	out := make([]Candidate, 0, len(items))
@@ -225,7 +225,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 		}
 		out = append(out, it)
 	}
-	sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, out[i], out[j]) })
+	sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, &out[i], &out[j]) })
 	return out
 }
 

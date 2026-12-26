@@ -2,6 +2,7 @@ package executor
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/caigee-cmd/cli2api/internal/accounts"
@@ -19,6 +20,15 @@ func expiringQuotaSnapshot(now time.Time) *accounts.QuotaSnapshot {
 
 func countAdaptivePicks(t *testing.T, p *Pool, q RouteQuery, picks int) map[string]int {
 	t.Helper()
+	// Replay a complete evenly spaced set of draws rather than accepting a
+	// probabilistic failure on the live scheduler.
+	original := adaptiveRandFloat64
+	t.Cleanup(func() { adaptiveRandFloat64 = original })
+	draw := 0
+	adaptiveRandFloat64 = func() float64 {
+		draw++
+		return (float64(draw) - 0.5) / float64(picks)
+	}
 	counts := map[string]int{}
 	for i := 0; i < picks; i++ {
 		item, ok := p.PickRoute(q)
@@ -46,6 +56,35 @@ func TestLiveAdaptivePickAppliesExpiringCreditBoost(t *testing.T) {
 	if counts["expiring"] < picks*70/100 {
 		t.Fatalf("expiring-credit account picked %d of %d (plain=%d): the live adaptive path must apply the quota boost",
 			counts["expiring"], picks, counts["plain"])
+	}
+}
+
+func TestLiveAdaptiveQuotaBoundaryReplay(t *testing.T) {
+	for _, state := range []string{"missing", "unparseable", "expired", "distant", "fresh"} {
+		t.Run(state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now().UTC()
+				quota := expiringQuotaSnapshot(now)
+				switch state {
+				case "missing":
+					quota = nil
+				case "unparseable":
+					quota.FetchedAt = "unknown"
+				case "expired":
+					quota.Packages[0].EndsAt = now.Unix()
+				case "distant":
+					quota.Packages[0].EndsAt = now.Add(adaptiveQuotaHorizon + time.Second).Unix()
+				}
+				p := NewPool(nil, nil)
+				p.SetRoutingStrategy(RoutingStrategyAdaptive)
+				p.Upsert(Item{ID: "a", Provider: "workbuddy", Models: []string{"paid"}, Weight: 1})
+				p.Upsert(Item{ID: "b", Provider: "workbuddy", Models: []string{"paid"}, Weight: 1, Quota: quota})
+				counts := countAdaptivePicks(t, p, RouteQuery{PublicModel: "paid", ProviderFilter: "workbuddy"}, 1000)
+				if state == "fresh" && counts["b"] < 900 || state != "fresh" && counts["b"] > 500 {
+					t.Fatalf("%s quota distribution: %v", state, counts)
+				}
+			})
+		})
 	}
 }
 
