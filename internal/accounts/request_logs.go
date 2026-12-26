@@ -210,14 +210,39 @@ type RequestStatsWindow struct {
 }
 
 type RequestStatsTotals struct {
-	Requests    int     `json:"requests"`
-	OK          int     `json:"ok"`
-	Incomplete  int     `json:"incomplete"`
-	Error       int     `json:"error"`
-	Canceled    int     `json:"canceled"`
-	Streaming   int     `json:"streaming"`
+	Requests   int `json:"requests"`
+	OK         int `json:"ok"`
+	Incomplete int `json:"incomplete"`
+	Error      int `json:"error"`
+	Canceled   int `json:"canceled"`
+	Streaming  int `json:"streaming"`
+	// SuccessRate keeps its historical meaning: fully completed requests over
+	// every request in the window, cancellations included.
 	SuccessRate float64 `json:"success_rate"`
-	Credits     float64 `json:"credits"`
+	// CompletionRate is the shared cross-endpoint definition; see
+	// RequestCompletionRate.
+	CompletionRate float64 `json:"completion_rate"`
+	Credits        float64 `json:"credits"`
+}
+
+// RequestCompletionRate returns the share of requests that produced a complete
+// upstream response among the requests the client did not cancel. A cancel is
+// client-initiated, so it leaves the denominator; every other status counts
+// against the rate. A window without any non-canceled request reports 0.
+//
+// SuccessRate keeps its historical per-endpoint meaning (RequestStats counts
+// only fully completed requests, RequestUsage counts every request that is not
+// an error), so the two endpoints disagreed on mixed windows. CompletionRate is
+// the single definition both now share.
+func RequestCompletionRate(ok, canceled, requests int) float64 {
+	denominator := requests - canceled
+	if denominator <= 0 || ok <= 0 {
+		return 0
+	}
+	if ok > denominator {
+		ok = denominator
+	}
+	return float64(ok) / float64(denominator)
 }
 
 type RequestStatsLatency struct {
@@ -355,13 +380,22 @@ type RequestUsageTotals struct {
 	CacheMissTokens    int64    `json:"cache_miss_tokens"`
 	Requests           int      `json:"requests"`
 	Errors             int      `json:"errors"`
+	OK                 int      `json:"ok"`
+	Incomplete         int      `json:"incomplete"`
+	Canceled           int      `json:"canceled"`
 	AvgLatencyMs       *int     `json:"avg_latency_ms,omitempty"`
 	AvgTokensPerSecond *float64 `json:"avg_tokens_per_second,omitempty"`
 	Credits            float64  `json:"credits"`
 	CreditTokens       int64    `json:"credit_tokens"`
 	CreditSamples      int      `json:"credit_samples"`
 	CreditsPer1MTokens *float64 `json:"credits_per_1m_tokens,omitempty"`
-	SuccessRate        float64  `json:"success_rate"`
+	// SuccessRate keeps its historical meaning: every request that is not an
+	// error over every request in the window, so incomplete and canceled rows
+	// count as successes here. Read CompletionRate for the shared definition.
+	SuccessRate float64 `json:"success_rate"`
+	// CompletionRate is the shared cross-endpoint definition; see
+	// RequestCompletionRate.
+	CompletionRate float64 `json:"completion_rate"`
 }
 
 type RequestUsageRow struct {

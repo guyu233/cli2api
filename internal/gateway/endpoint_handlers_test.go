@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -369,6 +370,75 @@ func TestHandleGeminiModelsFailsClosedWithoutProviderRegistry(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "gemini-test") {
 		t.Fatalf("models listed without provider Gemini capability: %s", rec.Body.String())
+	}
+}
+
+func TestCapabilityProjectionIsRequestLocal(t *testing.T) {
+	h := &Handler{}
+	r := providers.NewRegistry()
+	h.Executor.Providers = r
+	entry := map[string]any{"id": "testgemini/m", "provider": "testgemini", "supports_gemini": true}
+	r.Register(providers.Adapter{ID: "testgemini", Gemini: &endpointGeminiTestProvider{}})
+	first := h.catalogCapabilities()
+	r.Register(providers.Adapter{ID: "testgemini"})
+	second := h.catalogCapabilities()
+	if !first.allowed(entry).Gemini || second.allowed(entry).Gemini {
+		t.Fatal("a request must see only its own capability snapshot")
+	}
+}
+
+func TestCatalogProjectionSeparatesIdentities(t *testing.T) {
+	registry := providers.NewRegistry()
+	registry.Register(providers.Adapter{ID: "testgemini", Gemini: &endpointGeminiTestProvider{}})
+	h := &Handler{Models: func(bool, string) ([]map[string]any, error) {
+		return []map[string]any{
+			{"id": "testgemini/only-a", "provider": "testgemini", "supports_gemini": true},
+			{"id": "testgemini/only-b", "provider": "testgemini", "supports_gemini": true},
+		}, nil
+	}}
+	h.Executor.Providers = registry
+	h.FilterModels = func(r *http.Request, rows []map[string]any) []map[string]any {
+		identity, _ := auth.IdentityFrom(r.Context())
+		if identity.KeyID == "a" {
+			return rows[:1]
+		}
+		return rows[1:]
+	}
+	for _, id := range []string{"a", "b", "a"} {
+		for path, serve := range map[string]http.HandlerFunc{"/v1/models": h.HandleModels, "/v1beta/models": h.HandleGeminiModels} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{Kind: auth.KindKey, KeyID: id}))
+			w := httptest.NewRecorder()
+			serve(w, req)
+			other := map[string]string{"a": "b", "b": "a"}[id]
+			if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "only-"+id) || strings.Contains(w.Body.String(), "only-"+other) {
+				t.Fatalf("%s key %s got %s", path, id, w.Body.String())
+			}
+		}
+	}
+}
+
+func BenchmarkCatalogProjection(b *testing.B) {
+	for _, n := range []int{100, 1000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			r := providers.NewRegistry()
+			r.Register(providers.Adapter{ID: "testgemini", Gemini: &endpointGeminiTestProvider{}})
+			rows := make([]map[string]any, n)
+			for i := range rows {
+				rows[i] = map[string]any{"id": fmt.Sprintf("testgemini/m-%d", i), "provider": "testgemini", "supports_gemini": true}
+			}
+			h := &Handler{Models: func(bool, string) ([]map[string]any, error) { return rows, nil }}
+			h.Executor.Providers = r
+			req := httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				h.HandleGeminiModels(w, req)
+				if w.Code != 200 || !strings.Contains(w.Body.String(), "testgemini/m-0") {
+					b.Fatal("missing model")
+				}
+			}
+		})
 	}
 }
 

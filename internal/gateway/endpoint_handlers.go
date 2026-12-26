@@ -135,13 +135,14 @@ func (h *Handler) HandleGeminiModels(w http.ResponseWriter, r *http.Request) {
 
 	response := make([]GeminiModel, 0, len(models))
 	seen := make(map[string]struct{}, len(models))
+	capabilities := h.catalogCapabilities()
 	for _, entry := range models {
 		if entry == nil {
 			continue
 		}
 		id, _ := entry["id"].(string)
 		id = strings.TrimSpace(id)
-		if id == "" || !h.geminiModelSupported(id, entry) {
+		if id == "" || !capabilities.geminiModelSupported(id, entry) {
 			continue
 		}
 		name := id
@@ -176,43 +177,47 @@ func geminiSupportedGenerationMethods() []string {
 	return methods
 }
 
-func (h *Handler) geminiModelSupported(id string, entry map[string]any) bool {
-	if h == nil || h.Executor.Providers == nil {
-		return false
-	}
-	// Only trust the capability-matrix intersection, never a stale catalog
-	// supports_gemini boolean by itself.
-	caps := h.advertisedModelCapabilities(entry)
-	if caps == nil {
-		return false
-	}
-	allowed, ok := caps["supports_gemini"].(bool)
-	if !ok || !allowed {
-		return false
-	}
-	providerID, _, hasPrefix := strings.Cut(strings.TrimSpace(id), "/")
-	if hasPrefix {
-		if adapter, ok := h.Executor.Providers.Get(providerID); ok {
-			return adapter.Supports(CapabilityGeminiGenerateContent) && adapter.Supports(providers.CapabilityGemini)
-		}
-	}
-	for _, providerID := range h.Executor.Providers.IDs() {
-		if adapter, ok := h.Executor.Providers.Get(providerID); ok && adapter.Supports(CapabilityGeminiGenerateContent) && adapter.Supports(providers.CapabilityGemini) {
-			return true
-		}
-	}
-	return false
+// catalogCapabilities lives for one model-list request. Never cache filtered
+// model rows or an identity's grants across requests.
+type catalogCapabilities struct {
+	registry   *providers.CapabilityRegistry
+	registered map[string]struct{}
+	union      *providers.CapabilityMatrix
+	gemini     bool
 }
 
-// advertisedModelCapabilities derives the public capability flags for one
-// catalog row by intersecting the catalog's own declarations with the provider
-// capability registry. Gateway never advertises a capability that the provider
-// has not implemented, even if a stale catalog row still mentions it.
-func (h *Handler) advertisedModelCapabilities(entry map[string]any) map[string]any {
-	if entry == nil {
-		return nil
+func (h *Handler) catalogCapabilities() catalogCapabilities {
+	c := catalogCapabilities{registry: providers.NewCapabilityRegistry()}
+	if h == nil || h.Executor.Providers == nil {
+		return c
 	}
-	out := map[string]any{}
+	ids := h.Executor.Providers.IDs()
+	c.registered = make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if matrix, ok := h.Executor.Providers.CapabilityMatrix(id); ok {
+			c.registered[id] = struct{}{}
+			_ = c.registry.RegisterValidated(id, matrix)
+			c.gemini = c.gemini || matrix.Gemini
+		}
+	}
+	return c
+}
+
+func (c *catalogCapabilities) geminiModelSupported(id string, entry map[string]any) bool {
+	if !c.gemini || !c.allowed(entry).Gemini {
+		return false
+	}
+	// Grant filtering precedes projection. A snapshot must not include a
+	// subsequent registry mutation while a response is being encoded.
+	if prefix, _, ok := strings.Cut(id, "/"); ok {
+		if _, registered := c.registered[accounts.NormalizeProviderFamily(prefix)]; registered {
+			return c.registry.Supports(prefix, providers.CapabilityGemini)
+		}
+	}
+	return true
+}
+
+func (c *catalogCapabilities) allowed(entry map[string]any) providers.CapabilityMatrix {
 	catalog := providers.CapabilityMatrix{
 		Multimodal: boolEntryValue(entry, "supports_images"),
 		Embeddings: boolEntryValue(entry, "supports_embeddings", "capabilities.embeddings"),
@@ -226,24 +231,20 @@ func (h *Handler) advertisedModelCapabilities(entry map[string]any) map[string]a
 			providerID = id
 		}
 	}
-	registry := providers.NewCapabilityRegistry()
-	if h != nil && h.Executor.Providers != nil {
-		for _, id := range h.Executor.Providers.IDs() {
-			if matrix, ok := h.Executor.Providers.CapabilityMatrix(id); ok {
-				_ = registry.RegisterValidated(id, matrix)
-			}
-		}
-	}
-	allowed := catalog
 	if providerID != "" {
-		if matrix, ok := registry.Matrix(providerID); ok {
-			allowed = allowed.Intersect(matrix)
-		} else {
-			allowed = providers.CapabilityMatrix{}
-		}
-	} else {
-		allowed = allowed.Intersect(unionCapabilityMatrices(registry))
+		matrix, _ := c.registry.Matrix(providerID)
+		return catalog.Intersect(matrix)
 	}
+	if c.union == nil {
+		union := unionCapabilityMatrices(c.registry)
+		c.union = &union
+	}
+	return catalog.Intersect(*c.union)
+}
+
+func (c *catalogCapabilities) advertisedModelCapabilities(entry map[string]any) map[string]any {
+	allowed := c.allowed(entry)
+	out := map[string]any{}
 	if allowed.Multimodal {
 		out["supports_images"] = true
 	}

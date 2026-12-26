@@ -121,20 +121,6 @@ type RequestStore interface {
 	RequestQuery
 }
 
-type statsCacheEntry struct {
-	stats     accounts.RequestStats
-	expiresAt time.Time
-}
-
-type usageCacheEntry struct {
-	usage     accounts.RequestUsage
-	expiresAt time.Time
-}
-
-// statsCacheMaxEntries bounds the per-window stats cache. At ~1 small entry
-// per distinct 10s window this is generous; eviction just forces a re-query.
-const statsCacheMaxEntries = 256
-
 type StatsQuery struct {
 	Hours int
 	From  *time.Time
@@ -218,16 +204,14 @@ type RequestRecorder struct {
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 
-	statsCacheMu sync.Mutex
-	statsCache   map[string]statsCacheEntry
-	usageCacheMu sync.Mutex
-	usageCache   map[string]usageCacheEntry
-	rateOnce     sync.Once
-	rate         *RateCounter
-	recentMu     sync.Mutex
-	recent       []RecentCompletion
-	openMu       sync.Mutex
-	open         map[string]*OpenRequest
+	statsCache summaryCache[accounts.RequestStats]
+	usageCache summaryCache[accounts.RequestUsage]
+	rateOnce   sync.Once
+	rate       *RateCounter
+	recentMu   sync.Mutex
+	recent     []RecentCompletion
+	openMu     sync.Mutex
+	open       map[string]*OpenRequest
 }
 
 type pendingRequest struct {
@@ -325,6 +309,8 @@ func NewRequestRecorder(store RequestPersister) *RequestRecorder {
 
 func (r *RequestRecorder) loop() {
 	defer close(r.done)
+	defer r.statsCache.workers.Wait()
+	defer r.usageCache.workers.Wait()
 	retryTimer := time.NewTimer(time.Hour)
 	defer retryTimer.Stop()
 	retryTimer.Stop()
@@ -437,6 +423,8 @@ func (r *RequestRecorder) CloseContext(ctx context.Context) error {
 	r.pendingMu.Lock()
 	if !r.closed {
 		r.closed = true
+		r.statsCache.reset(true)
+		r.usageCache.reset(true)
 		r.stopOnce.Do(func() { close(r.stop) })
 		r.notify()
 	}
@@ -1727,51 +1715,7 @@ func (r *RequestRecorder) Stats(ctx context.Context, query StatsQuery) (accounts
 	if store == nil {
 		return accounts.RequestStats{}, fmt.Errorf("request logs unavailable")
 	}
-	now := time.Now().UTC().Truncate(10 * time.Second)
-	hours := NormalizeStatsHours(query.Hours)
-	to := query.To
-	if to == nil {
-		value := now
-		to = &value
-	}
-	from := query.From
-	if from == nil {
-		value := to.Add(-time.Duration(hours) * time.Hour)
-		from = &value
-	}
-	opts := accounts.RequestStatsOptions{From: *from, To: *to, Dims: query.Dims, Limit: query.Limit, APIKeyID: strings.TrimSpace(query.APIKeyID)}
-	cacheKey := fmt.Sprintf("%d:%d:%s:%d:%s", from.Unix(), to.Unix(), strings.Join(query.Dims, ","), opts.EffectiveLimit(), opts.APIKeyID)
-	r.statsCacheMu.Lock()
-	if cached, ok := r.statsCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		r.statsCacheMu.Unlock()
-		return cached.stats, nil
-	}
-	r.statsCacheMu.Unlock()
-	stats, err := store.SummarizeRequestLogsWith(ctx, opts)
-	if err != nil {
-		return accounts.RequestStats{}, err
-	}
-	r.statsCacheMu.Lock()
-	if r.statsCache == nil {
-		r.statsCache = make(map[string]statsCacheEntry)
-	}
-	now = time.Now()
-	// Evict expired entries and bound the map so it cannot grow forever — a
-	// stats miss is cheap, an unbounded map over arbitrary time windows is not.
-	for k, v := range r.statsCache {
-		if !now.Before(v.expiresAt) {
-			delete(r.statsCache, k)
-		}
-	}
-	for len(r.statsCache) >= statsCacheMaxEntries {
-		for k := range r.statsCache {
-			delete(r.statsCache, k)
-			break
-		}
-	}
-	r.statsCache[cacheKey] = statsCacheEntry{stats: stats, expiresAt: now.Add(10 * time.Second)}
-	r.statsCacheMu.Unlock()
-	return stats, nil
+	return r.statsCache.get(ctx, store, query.options(), RequestQuery.SummarizeRequestLogsWith)
 }
 
 func (r *RequestRecorder) Usage(ctx context.Context, query StatsQuery) (accounts.RequestUsage, error) {
@@ -1779,58 +1723,35 @@ func (r *RequestRecorder) Usage(ctx context.Context, query StatsQuery) (accounts
 	if store == nil {
 		return accounts.RequestUsage{}, fmt.Errorf("request logs unavailable")
 	}
-	apiKeyID := strings.TrimSpace(query.APIKeyID)
-	now := time.Now().UTC().Truncate(10 * time.Second)
-	hours := NormalizeStatsHours(query.Hours)
-	to := query.To
-	if to == nil {
-		value := now
-		to = &value
-	}
-	from := query.From
-	if from == nil {
-		value := to.Add(-time.Duration(hours) * time.Hour)
-		from = &value
-	}
-	cacheKey := fmt.Sprintf("%d:%d:%s", from.Unix(), to.Unix(), apiKeyID)
-	r.usageCacheMu.Lock()
-	if cached, ok := r.usageCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		r.usageCacheMu.Unlock()
-		return cached.usage, nil
-	}
-	r.usageCacheMu.Unlock()
-	usage, err := store.SummarizeRequestUsage(ctx, *from, *to, apiKeyID)
-	if err != nil {
-		return accounts.RequestUsage{}, err
-	}
-	r.usageCacheMu.Lock()
-	if r.usageCache == nil {
-		r.usageCache = make(map[string]usageCacheEntry)
-	}
-	now = time.Now()
-	for k, v := range r.usageCache {
-		if !now.Before(v.expiresAt) {
-			delete(r.usageCache, k)
-		}
-	}
-	for len(r.usageCache) >= statsCacheMaxEntries {
-		for k := range r.usageCache {
-			delete(r.usageCache, k)
-			break
-		}
-	}
-	r.usageCache[cacheKey] = usageCacheEntry{usage: usage, expiresAt: now.Add(10 * time.Second)}
-	r.usageCacheMu.Unlock()
-	return usage, nil
+	// Usage has fixed dimensions and rankings regardless of the stats view.
+	query.Dims, query.Limit = nil, 0
+	return r.usageCache.get(ctx, store, query.options(), func(s RequestQuery, ctx context.Context, opts accounts.RequestStatsOptions) (accounts.RequestUsage, error) {
+		return s.SummarizeRequestUsage(ctx, opts.From, opts.To, opts.APIKeyID)
+	})
 }
 
 func (r *RequestRecorder) StatsCacheSize() int {
 	if r == nil {
 		return 0
 	}
-	r.statsCacheMu.Lock()
-	defer r.statsCacheMu.Unlock()
-	return len(r.statsCache)
+	r.statsCache.mu.Lock()
+	defer r.statsCache.mu.Unlock()
+	return len(r.statsCache.cached)
+}
+
+// ClearRequestLogs prevents old reads from repopulating either cache after
+// the operator clears the underlying rows.
+func (r *RequestRecorder) ClearRequestLogs(ctx context.Context) (int64, error) {
+	store := r.Store()
+	if store == nil {
+		return 0, fmt.Errorf("request logs unavailable")
+	}
+	n, err := store.ClearRequestLogs(ctx)
+	if err == nil {
+		r.statsCache.reset(false)
+		r.usageCache.reset(false)
+	}
+	return n, err
 }
 
 // CostBreakdown prices usage in the window against official list prices where

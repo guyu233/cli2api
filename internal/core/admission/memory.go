@@ -211,31 +211,34 @@ func (m *MemoryBudget) reserveBytes(ctx context.Context, bytes int64) (func(), e
 // the amount actually charged. A caller that only needs to make progress can
 // read the granted amount instead of waiting for the full max; if the budget
 // is already full it gets a structured memory error without consuming input.
-func (m *MemoryBudget) tryReserveUpToBytes(max int64) (int64, error) {
+// On a transient full-budget rejection it also returns the change channel so a
+// caller that already owns budget bytes can wait briefly for another owner to
+// release instead of failing a concurrent end-of-body probe spuriously.
+func (m *MemoryBudget) tryReserveUpToBytes(max int64) (int64, <-chan struct{}, error) {
 	if max <= 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if m == nil {
-		return 0, newUnavailableError(LayerMemory, DefaultRetryAfter, nil)
+		return 0, nil, newUnavailableError(LayerMemory, DefaultRetryAfter, nil)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.limit > 0 {
 		free := m.limit - m.used
 		if free <= 0 {
-			return 0, newMemoryError(m.limit, m.used, max, m.retryAfter, false, nil)
+			return 0, m.changedLocked(), newMemoryError(m.limit, m.used, max, m.retryAfter, false, nil)
 		}
 		if max > free {
 			max = free
 		}
 		m.used += max
-		return max, nil
+		return max, nil, nil
 	}
 	if m.used > math.MaxInt64-max {
-		return 0, newMemoryError(0, m.used, max, m.retryAfter, true, nil)
+		return 0, nil, newMemoryError(0, m.used, max, m.retryAfter, true, nil)
 	}
 	m.used += max
-	return max, nil
+	return max, nil, nil
 }
 
 // tryReserveBytes captures the notification channel under the same lock as

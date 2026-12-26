@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -98,10 +97,7 @@ func (s *Store) createSchemaMigrationBackup(ctx context.Context, dir string, kee
 	published = true
 	verification.Path = finalPath
 	verification.VerifiedAt = time.Now().UTC()
-	if keep <= 0 {
-		keep = 3
-	}
-	if err := pruneSchemaMigrationBackups(dir, keep); err != nil {
+	if err := s.pruneAfterBackup(ctx, dir, keep, name); err != nil {
 		return sqliteBackupEvidence{}, err
 	}
 	return sqliteBackupEvidence{
@@ -282,40 +278,7 @@ func openSQLiteBackup(path string, keyring interface {
 	return tmpPath, nil
 }
 
-func pruneSchemaMigrationBackups(dir string, keep int) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("list schema migration backups: %w", err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if isDeployCutoverResidue(name) && !sqliteEncryptedBackupNamePattern.MatchString(name) {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("prune deploy residue %s: %w", name, err)
-			}
-			continue
-		}
-		if !sqliteBackupNamePattern.MatchString(name) && !sqliteEncryptedBackupNamePattern.MatchString(name) {
-			continue
-		}
-		names = append(names, name)
-	}
-	// Encrypted and plaintext backups share the same timestamp prefix; sort by
-	// name so the newest snapshot survives regardless of format.
-	sort.Slice(names, func(i, j int) bool { return strings.Compare(names[i], names[j]) > 0 })
-	for _, name := range names[min(keep, len(names)):] {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("prune schema migration backup %s: %w", name, err)
-		}
-	}
-	return nil
-}
-
-// verifySQLiteBackupDetailed verifies encrypted schema-migration backups by
+// verifyEncryptedSchemaMigrationBackup verifies encrypted schema-migration backups by
 // decrypting them into a temporary SQLite file, then extending the evidence
 // with the exact ciphertext digest. The temporary file is always removed.
 func verifyEncryptedSchemaMigrationBackup(ctx context.Context, path string, keyring interface {

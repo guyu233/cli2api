@@ -954,6 +954,15 @@ func (e ChatExecutor) ObserveStreamFailure(ctx context.Context, req translate.Ch
 		forgetSticky()
 		return
 	}
+	if classified.Code == "upstream_stream_incomplete" {
+		// The client may retry after seeing a syntactically closed but
+		// incomplete turn. Quarantine only this concrete account/model briefly
+		// so a priority or sticky route can use a peer on the next request.
+		// The response is already committed, so this never retries or splices
+		// output into the current stream.
+		classified.Model = model
+		classified.Cooldown = 30 * time.Second
+	}
 	if classified.Kind == accounts.KindQuota && classified.Cooldown <= 0 {
 		// The response already went out with 200, so there is no other account
 		// to fail over to. Still cool this one down, or the next request picks
@@ -961,7 +970,11 @@ func (e ChatExecutor) ObserveStreamFailure(ctx context.Context, req translate.Ch
 		// never a failover verdict: the client response is already committed.
 		classified.Cooldown = NextLocalMidnightCooldown()
 	}
-	plan := AttemptPlan{AllowFallbacks: true, CooldownScope: coolScopeFor(classified)}
+	scope := coolScopeFor(classified)
+	if classified.Code == "upstream_stream_incomplete" {
+		scope = CoolScopeModel
+	}
+	plan := AttemptPlan{AllowFallbacks: true, CooldownScope: scope}
 	outcome := AttemptOutcome{
 		Stage: AttemptStageStream, AccountID: accountID, Model: model,
 		ErrorKind: classified.Kind, ErrorCode: classified.Code, ErrorSource: classified.Source,
@@ -2789,6 +2802,11 @@ func (e ChatExecutor) chatInProcessStreamAttempt(ctx context.Context, item Item,
 	if nativeMode == nativeResponsesRequired && native != nil && adapter.NativeResponses == nil {
 		return StreamResult{}, Classified{}, providers.ErrUnsupported
 	}
+	if nativeMode == nativeResponsesPreferredNonStream && native != nil && adapter.NativeResponses == nil {
+		// The non-stream native path must not generate a chat stream it would
+		// discard; the gateway serves this request through ChatNonStream.
+		return StreamResult{AccountID: item.ID, Provider: item.Provider}, Classified{}, providers.ErrUnsupported
+	}
 	if nativeMode == nativeResponsesOff && adapter.Chat == nil && adapter.NativeAnthropic == nil {
 		return StreamResult{}, Classified{}, fmt.Errorf("provider %s does not implement chat", item.Provider)
 	}
@@ -3147,12 +3165,18 @@ func (e ChatExecutor) streamHTTPClient() *http.Client {
 //   - required: Responses requests that the chat form cannot carry. Only
 //     native-capable in-process accounts are candidates, still ordered by the
 //     plan's strategy and seat priority.
+//   - preferredNonStream: preferred mode for a non-stream Responses request. An
+//     account that cannot serve native Responses returns ErrUnsupported before
+//     any upstream call, because the gateway answers such a request through
+//     ChatNonStream. Spending a chat stream here would generate the answer
+//     twice and bind the session to an account that never served it.
 type nativeResponsesMode uint8
 
 const (
 	nativeResponsesOff nativeResponsesMode = iota
 	nativeResponsesPreferred
 	nativeResponsesRequired
+	nativeResponsesPreferredNonStream
 )
 
 // nativeResponsesCapable reports whether one pool item can speak native
@@ -3188,7 +3212,7 @@ func (e ChatExecutor) ChatStreamProxyNativeOnly(ctx context.Context, req transla
 }
 
 func (e ChatExecutor) NativeResponsesNonStream(ctx context.Context, req translate.ChatRequest, native *translate.NativeResponsesRequest, prefer, providerFilter string) (result NativeResponseResult, returnErr error) {
-	return e.nativeResponsesNonStream(ctx, req, native, prefer, providerFilter, nativeResponsesPreferred)
+	return e.nativeResponsesNonStream(ctx, req, native, prefer, providerFilter, nativeResponsesPreferredNonStream)
 }
 
 // NativeResponsesNonStreamOnly is the strict non-stream companion of
@@ -3243,7 +3267,7 @@ func (e ChatExecutor) HasNativeResponsesRoute(ctx context.Context, req translate
 		return false
 	}
 	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
-	loop.eligible = func(item Item) bool { return e.nativeResponsesCapable(ctx, item, req.Model) }
+	loop.eligible = func(item Item) bool { return e.nativeResponsesCapable(ctx, item, loop.attemptModel(item, req)) }
 	query := e.routeQuery(loop.prefer, loop.providerFilter, loop.regionFilter, req.Model, loop.allowed, nil, loop.eligible, loop.plan)
 	if loop.plan != nil && loop.plan.lockSeatGroup > 0 {
 		query = applyFirstSeatLock(query, loop.plan)
@@ -3257,38 +3281,7 @@ func (e ChatExecutor) HasNativeResponsesRoute(ctx context.Context, req translate
 // it never decides routing, because the preferred executor path re-negotiates
 // transport per picked account and falls back to ChatNonStream on ErrUnsupported.
 func (e ChatExecutor) PrefersNativeResponses(ctx context.Context, req translate.ChatRequest, prefer, providerFilter string) bool {
-	if e.Providers == nil || e.Pool == nil {
-		return false
-	}
-	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
-	query := e.routeQuery(loop.prefer, loop.providerFilter, loop.regionFilter, req.Model, loop.allowed, nil, nil, loop.plan)
-	if loop.plan != nil && loop.plan.lockSeatGroup > 0 {
-		query = applyFirstSeatLock(query, loop.plan)
-	}
-	items := e.Pool.ReadyItems(query)
-	if len(items) == 0 {
-		return false
-	}
-	if loop.plan != nil && e.effectivePlanStrategy(loop.plan) == accounts.AggregationPriority && query.PriorityResolver != nil {
-		top := query.PriorityResolver(items[0])
-		for _, item := range items[1:] {
-			if p := query.PriorityResolver(item); p < top {
-				top = p
-			}
-		}
-		for _, item := range items {
-			if query.PriorityResolver(item) == top && e.nativeResponsesCapable(ctx, item, req.Model) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, item := range items {
-		if e.nativeResponsesCapable(ctx, item, req.Model) {
-			return true
-		}
-	}
-	return false
+	return e.ResponsesRouteHints(ctx, req, prefer, providerFilter).Native
 }
 
 func (e ChatExecutor) chatStreamProxy(ctx context.Context, req translate.ChatRequest, native *translate.NativeResponsesRequest, prefer, providerFilter string, nativeMode nativeResponsesMode) (result StreamResult, returnErr error) {
@@ -3305,7 +3298,7 @@ func (e ChatExecutor) chatStreamProxy(ctx context.Context, req translate.ChatReq
 	// native-capable lower seat (typically custom) can never displace an
 	// earlier seat that can serve the request through the chat path.
 	if nativeMode == nativeResponsesRequired {
-		loop.eligible = func(item Item) bool { return e.nativeResponsesCapable(ctx, item, req.Model) }
+		loop.eligible = func(item Item) bool { return e.nativeResponsesCapable(ctx, item, loop.attemptModel(item, req)) }
 		if loop.plan != nil {
 			e.applyAggregateAttemptBudget(&loop, req.Model)
 		} else {
@@ -3322,6 +3315,14 @@ func (e ChatExecutor) chatStreamProxy(ctx context.Context, req translate.ChatReq
 				return StreamResult{AttemptCount: attempts, AccountID: accountID, Provider: provider}, pickErr
 			}
 			return StreamResult{}, pickErr
+		}
+		// A non-stream Responses request answers an account without native
+		// Responses through the gateway's ChatNonStream fallback. Report the
+		// capability miss before acquiring a slot or starting an attempt, so the
+		// answer is generated exactly once and no account is charged for a
+		// response that is thrown away.
+		if nativeMode == nativeResponsesPreferredNonStream && !e.nativeResponsesCapable(ctx, item, loop.attemptModel(item, req)) {
+			return StreamResult{AccountID: item.ID, Provider: loop.resultProvider(item)}, providers.ErrUnsupported
 		}
 		// Re-check after selection: the heartbeat can MarkHeadersCommitted in
 		// the window between a prior failover continue and this new attempt.

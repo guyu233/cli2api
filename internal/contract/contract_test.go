@@ -16,9 +16,34 @@ func TestGatewayPathsFrozen(t *testing.T) {
 		"endpoint.ChatCompletionsPath",
 		"endpoint.MessagesPath",
 		"endpoint.ResponsesPath",
+		"endpoint.EmbeddingsPath",
+		"endpoint.GeminiModelsPath",
 	} {
 		if !strings.Contains(router, needle) {
 			t.Fatalf("router missing %s", needle)
+		}
+	}
+}
+
+// TestContractDocListsEveryFrozenGatewayRoute keeps the published contract in
+// step with the routes the router actually registers. The behavior itself is
+// covered by the live request tests in routes_contract_test.go.
+func TestContractDocListsEveryFrozenGatewayRoute(t *testing.T) {
+	root := moduleRoot(t)
+	doc := read(t, filepath.Join(root, "docs", "CONTRACT.md"))
+	for _, needle := range []string{
+		"`/v1/models`",
+		"`/v1/chat/completions`",
+		"`/v1/messages`",
+		"`/v1/responses`",
+		"`/v1/embeddings`",
+		"`/v1beta/models`",
+		"`/v1beta/models/{model}:generateContent`",
+		"`/v1beta/models/{model}:streamGenerateContent`",
+		"completion_rate",
+	} {
+		if !strings.Contains(doc, needle) {
+			t.Fatalf("CONTRACT.md missing %s", needle)
 		}
 	}
 }

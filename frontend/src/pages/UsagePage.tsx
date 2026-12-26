@@ -269,8 +269,13 @@ export function UsagePage() {
       </BlurCrossfade>
 
       <Card className="overflow-hidden p-0">
-        <div className="flex flex-col gap-3 border-b border-separator px-5 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-          <Tabs selectedKey={dim} onSelectionChange={(key) => setDim(String(key) as RequestStatsDim)}>
+        {/*
+          The dimension switcher is a real tab set, so its selected tab must
+          own a panel. Without one React Aria leaves a dangling aria-controls
+          reference on the selected tab, which is an ARIA validity error.
+        */}
+        <Tabs selectedKey={dim} onSelectionChange={(key) => setDim(String(key) as RequestStatsDim)}>
+          <div className="flex flex-col gap-3 border-b border-separator px-5 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <Tabs.ListContainer className="w-fit">
               <Tabs.List aria-label={t('usageTitle')}>
                 <Tab id="model" className="gap-1.5 whitespace-nowrap"><Cube size={14} />{t('usageByModel')}</Tab>
@@ -278,9 +283,14 @@ export function UsagePage() {
                 <Tab id="provider" className="gap-1.5 whitespace-nowrap"><Stack size={14} />{t('usageByProvider')}</Tab>
               </Tabs.List>
             </Tabs.ListContainer>
-          </Tabs>
-          <span className="mono text-caption text-muted">{!stats || pending ? '' : t('usageRowCount', { count: rows.length })}</span>
-        </div>
+            <span className="mono text-caption text-muted">{!stats || pending ? '' : t('usageRowCount', { count: rows.length })}</span>
+          </div>
+          {/*
+            The panel id must follow the selected tab. React Aria fixes a
+            panel's DOM id at mount, so remount it when the dimension changes;
+            otherwise the tab keeps pointing at a stale aria-controls target.
+          */}
+          <Tabs.Panel key={dim} id={dim}>
         {!pending && rows.some((row) => row.count > 0) ? (
           <div className="border-b border-separator">
             <BlurCrossfade id={shownDim}>
@@ -463,6 +473,8 @@ export function UsagePage() {
             </Table> : null}
           </>
         )}
+          </Tabs.Panel>
+        </Tabs>
       </Card>
 
       <ProviderCreditsModal

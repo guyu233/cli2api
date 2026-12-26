@@ -1010,8 +1010,13 @@ func (manager *Manager) RunMaintenanceLoop(stop <-chan struct{}) {
 		}
 		manager.recoverUnreadyInProcess(ctx, now)
 		if now.Sub(lastStaleQuota) >= staleQuotaInterval {
-			manager.refreshStaleQuota(ctx)
+			// The sweep can take up to 10s per stale account, so it runs as a
+			// tracked background task: the next health check, liveness probe
+			// and scheduled check-in pass must not wait behind slow upstream
+			// quota calls. startStaleQuotaSweep skips the tick when a sweep
+			// from an earlier tick is still running.
 			lastStaleQuota = now
+			manager.startStaleQuotaSweep(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -1121,6 +1126,66 @@ func (manager *Manager) quotaNeedsPeriodicRefresh(item Item, now time.Time) bool
 		return false
 	}
 	return quotaSnapshotStale(item.Quota, now, healthyQuotaRefreshInterval)
+}
+
+// startStaleQuotaSweep launches one refreshStaleQuota pass on a Manager-owned
+// background task and returns immediately, so the maintenance loop keeps
+// running its health checks, liveness probes and scheduled check-ins while a
+// slow upstream quota call is outstanding.
+//
+// Properties the loop relies on:
+//   - Single flight: a second call while a sweep is still running is skipped
+//     (returns false) instead of running concurrently, so two sweeps can never
+//     fight over the per-account probe ladder or prune it with a stale
+//     membership snapshot.
+//   - Cancellable: the sweep runs on the caller's context, which the
+//     maintenance loop cancels on stop and Close cancels through runCtx. The
+//     per-account fetch keeps its own 10s bound.
+//   - Awaitable on shutdown: it runs through goBackground, so Close waits for
+//     it (bgWG) before the store closes, and a task arriving after Close is
+//     dropped instead of starting against a closing store.
+//
+// The pass itself is unchanged, including the observation-version fence inside
+// fetchQuotaSample: a slow sweep sample can never overwrite a newer quota
+// observation made by another path.
+func (manager *Manager) startStaleQuotaSweep(ctx context.Context) bool {
+	if manager == nil || manager.pool == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	manager.mu.Lock()
+	if manager.staleQuotaRunning {
+		manager.mu.Unlock()
+		return false
+	}
+	manager.staleQuotaRunning = true
+	manager.mu.Unlock()
+	finish := func() {
+		manager.mu.Lock()
+		manager.staleQuotaRunning = false
+		manager.mu.Unlock()
+	}
+	if !manager.goBackground(func() {
+		defer finish()
+		manager.refreshStaleQuota(ctx)
+	}) {
+		finish()
+		return false
+	}
+	return true
+}
+
+// staleQuotaSweepActive reports whether a background stale-quota sweep is
+// still in flight.
+func (manager *Manager) staleQuotaSweepActive() bool {
+	if manager == nil {
+		return false
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	return manager.staleQuotaRunning
 }
 
 // refreshStaleQuota re-fetches quota for accounts whose cached snapshot still

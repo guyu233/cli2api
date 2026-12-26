@@ -121,8 +121,8 @@ func TestCoreRouteAdaptiveSameRollMatches(t *testing.T) {
 	roll := p.lastAdaptiveRoll
 	now := time.Now()
 	cands := []route.Candidate{
-		candidateFromItemAdaptive(p, Item{ID: "a", Provider: "qoder", Ready: &ready, Models: []string{"m"}, Weight: 1}, q, now),
-		candidateFromItemAdaptive(p, Item{ID: "b", Provider: "qoder", Ready: &ready, Models: []string{"m"}, Weight: 50}, q, now),
+		p.projectCoreCandidate(Item{ID: "a", Provider: "qoder", Ready: &ready, Models: []string{"m"}, Weight: 1}, q, now, route.StrategyAdaptive),
+		p.projectCoreCandidate(Item{ID: "b", Provider: "qoder", Ready: &ready, Models: []string{"m"}, Weight: 50}, q, now, route.StrategyAdaptive),
 	}
 	core, err := route.SelectStateful(route.Query{Provider: "qoder", Model: "m", Strategy: route.StrategyAdaptive}, cands, &route.State{AdaptiveRoll: roll})
 	if err != nil || core.ID != got.ID {

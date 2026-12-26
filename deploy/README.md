@@ -402,6 +402,11 @@ the previous image, pre-update SQLite snapshot, and host updater binary, then
 re-verifies the version, readiness, restored SQLite `quick_check`/hash, and the
 `/data` mount identity. `CLI2API_BACKUP_RETENTION` controls how many official
 snapshots are retained in `/data/backups` (deploy cutover dumps are pruned).
+The newest snapshot and the encrypted migration snapshot referenced by the
+live database are both required. With retention set to `1`, both files are
+kept. Preserve the migration snapshot alongside the database and keep the
+external master key separately. Startup checks the recorded snapshot at its
+original path and refuses missing or altered evidence.
 
 When the updater reports `unknown`, `interrupted`, or a rollback failure, use an
 authenticated operator recovery request against the host endpoint (Unix socket
@@ -426,11 +431,20 @@ below it instead of starting an incompatible old binary.
 
 The fixed-version upgrade flow was live-verified on Linux against the
 production-style host updater, including backup creation, container replacement,
-and post-update health checks. Live rollback acceptance and macOS/Windows host
-acceptance remain pending; the updater fault-injection matrix covers simulated
-Linux, macOS, and Windows runner paths, crash recovery, corrupt status, digest
-mismatch, download timeout/resume, and rollback failure/recovery. Keep a separate
-database backup before upgrading.
+and post-update health checks. Linux automatic rollback was exercised in
+production: a readiness-interlock fault during the 2026-12-23 refresh triggered
+the rollback path, the service recovered to healthy, and the same-version fix
+then passed a production managed refresh. macOS and Windows host acceptance
+remain unrehearsed; the updater fault-injection matrix covers simulated Linux,
+macOS, and Windows runner paths, crash recovery, corrupt status, digest
+mismatch, download timeout/resume, and rollback failure/recovery. Release
+pipelines validate both platform manifests and run the Linux/amd64 image
+by digest before promoting the same build. Pull requests run the same offline
+checks on a local image: fresh installation, console delivery, persistent
+restart, and migration of a legacy SQLite fixture. Corrupt updater status must
+keep `/ready` at HTTP 503 until explicit recovery restores HTTP 200. This
+checks the bundled processes, not a full host upgrade or rollback. Keep a
+separate database backup before upgrading.
 
 Keep `deploy/.env` private: Docker Desktop mode stores an updater token there.
 Do not remove `qoder-data` or run `docker compose down -v` unless you intend to

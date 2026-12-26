@@ -152,18 +152,20 @@ FROM request_logs`+requestLogsCreditJoin+requestLogsAccountJoin+where, args...)
 	}
 	defer rows.Close()
 
+	// Scan overwrites every destination (including the Valid bit for NULL).
+	// Reuse the escaped scan slots instead of allocating one set per log row.
+	var (
+		created                    string
+		status, errorKind          string
+		modelKey, accountKey, prov string
+		stream                     int
+		latency, ttfb              sql.NullInt64
+		parseMs, upstreamStartMs   sql.NullInt64
+		prompt, completion         sql.NullInt64
+		cacheRead, cacheWrite      sql.NullInt64
+		credit                     sql.NullFloat64
+	)
 	for rows.Next() {
-		var (
-			created                    string
-			status, errorKind          string
-			modelKey, accountKey, prov string
-			stream                     int
-			latency, ttfb              sql.NullInt64
-			parseMs, upstreamStartMs   sql.NullInt64
-			prompt, completion         sql.NullInt64
-			cacheRead, cacheWrite      sql.NullInt64
-			credit                     sql.NullFloat64
-		)
 		if err := rows.Scan(
 			&created, &status, &errorKind, &modelKey, &accountKey, &prov, &stream,
 			&latency, &ttfb, &parseMs, &upstreamStartMs, &prompt, &completion, &cacheRead, &cacheWrite, &credit,
@@ -259,6 +261,7 @@ FROM request_logs`+requestLogsCreditJoin+requestLogsAccountJoin+where, args...)
 	if stats.Totals.Requests > 0 {
 		stats.Totals.SuccessRate = float64(stats.Totals.OK) / float64(stats.Totals.Requests)
 	}
+	stats.Totals.CompletionRate = accounts.RequestCompletionRate(stats.Totals.OK, stats.Totals.Canceled, stats.Totals.Requests)
 	stats.Latency.AvgMs = averagePtr(latencySum, latencyCount)
 	stats.Latency.TTFBAvgMs = averagePtr(ttfbSum, ttfbCount)
 	if len(totalLatencies) > 0 {

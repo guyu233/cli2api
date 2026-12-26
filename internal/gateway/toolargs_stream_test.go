@@ -20,6 +20,53 @@ func feedChunks(t *testing.T, chunks ...string) *streamedChatOutput {
 	return output
 }
 
+func TestRelayOpenAIStreamRequiresOrderedOutputFinishAndDone(t *testing.T) {
+	valid := `data: {"choices":[{"delta":{"content":"answer"}}]}\n\n` + `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n` + "data: [DONE]\n\n"
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"valid", valid, false},
+		{"missing finish reason with output", `data: {"choices":[{"delta":{"content":"answer"}}]}\n\n` + "data: [DONE]\n\n", false},
+		{"done before finish reason", `data: {"choices":[{"delta":{"content":"answer"}}]}\n\n` + "data: [DONE]\n\n" + `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n`, true},
+		{"done before output", "data: [DONE]\n\n" + `data: {"choices":[{"delta":{"content":"answer"}}]}\n\n`, true},
+		{"empty done", "data: [DONE]\n\n", true},
+		{"finish without output", `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n` + "data: [DONE]\n\n", true},
+		{"usage then done", `data: {"choices":[{"delta":{"content":"answer"}}]}\n\n` + `data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\n` + "data: [DONE]\n\n", false},
+		{"tool call and finish in one chunk", `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_time","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n` + "data: [DONE]\n\n", false},
+		{"tool call and finish in one chunk without done", `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_time","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			stats, err := RelayOpenAIStream(w, strings.NewReader(strings.ReplaceAll(tc.body, `\n`, "\n")))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("relay err=%v wantErr=%v stats=%+v body=%s", err, tc.wantErr, stats, w.Body.String())
+			}
+			if tc.wantErr && stats.SawDone != strings.Contains(tc.body, "data: [DONE]") {
+				t.Fatalf("SawDone=%v stats=%+v", stats.SawDone, stats)
+			}
+		})
+	}
+}
+
+func TestRelayOpenAIStreamToolCallWithFinishInSameChunk(t *testing.T) {
+	body := `data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_time","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	recorder := httptest.NewRecorder()
+	stats, err := RelayOpenAIStream(recorder, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stats.SawDone || !stats.SawOutput || stats.FinishReason != "tool_calls" {
+		t.Fatalf("stats=%+v", stats)
+	}
+	if !strings.Contains(recorder.Body.String(), `"name":"get_time"`) {
+		t.Fatalf("tool call was lost:\n%s", recorder.Body.String())
+	}
+}
+
 func TestStreamAccumulatesSplitArguments(t *testing.T) {
 	output := feedChunks(t,
 		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":""}}]}}]}`,

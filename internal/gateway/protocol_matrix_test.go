@@ -271,6 +271,27 @@ func TestGatewayProtocolMatrixCompatStream(t *testing.T) {
 	})
 }
 
+func TestGatewayProtocolMatrixToolTerminalAndUsage(t *testing.T) {
+	// The usage-only chunk follows finish_reason. Neither it nor [DONE]
+	// should add another generation, lose the tool, or reset the finish.
+	wire := openAIChunk(map[string]any{"tool_calls": []any{map[string]any{
+		"index": 0, "id": "call_1", "type": "function", "function": map[string]any{"name": "get_time", "arguments": `{}`},
+	}}}) + openAIFinishChunk("tool_calls") + openAIUsageChunk() + "data: [DONE]\n\n"
+	for _, tc := range []struct{ path, body, terminal, finish string }{
+		{"/v1/messages", `{"model":"m","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, "message_stop", `"stop_reason":"tool_use"`},
+		{"/v1/responses", `{"model":"m","input":"hi","stream":true}`, "response.completed", `"status":"completed"`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			adapter := providers.Adapter{ID: "workbuddy", Chat: &matrixProvider{streamBody: wire}}
+			rec := runMatrixGateway(t, adapter, tc.path, tc.body)
+			raw := rec.Body.String()
+			if rec.Code != 200 || strings.Count(raw, "event: "+tc.terminal+"\n") != 1 || !strings.Contains(raw, tc.finish) || !strings.Contains(raw, `"name":"get_time"`) || !strings.Contains(raw, `"output_tokens":5`) {
+				t.Fatalf("unexpected converted stream: %d %s", rec.Code, raw)
+			}
+		})
+	}
+}
+
 func TestGatewayProtocolMatrixNative(t *testing.T) {
 	t.Run("native chat non-stream preserves unknown fields", func(t *testing.T) {
 		raw := json.RawMessage(`{"id":"up-1","object":"chat.completion","model":"upstream-model","x_vendor":"keep","choices":[{"index":0,"message":{"role":"assistant","content":"native"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`)

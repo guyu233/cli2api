@@ -626,10 +626,17 @@ func itemWeight(item Item) int {
 // normalized by accounts.PrepareCreateAggregation (1..1_000_000), so they are
 // used as-is; only account weights go through NormalizeWeight (1..100).
 func routeItemWeight(item Item, q RouteQuery) int {
+	return routeItemWeightPtr(&item, &q)
+}
+
+// routeItemWeightPtr avoids copying the large Item/RouteQuery structs on the
+// per-candidate pick path. A non-nil resolver still receives the Item value
+// because its signature is part of the aggregation callback contract.
+func routeItemWeightPtr(item *Item, q *RouteQuery) int {
 	if q.WeightResolver != nil {
-		return q.WeightResolver(item)
+		return q.WeightResolver(*item)
 	}
-	return itemWeight(item)
+	return itemWeight(*item)
 }
 
 func itemReady(item Item) bool {
@@ -645,7 +652,15 @@ func itemServesFreeModel(item Item, publicModel string) bool {
 	return itemServesFreeModelNorm(item, routeModel(publicModel))
 }
 
+func itemServesFreeModelPtr(item *Item, publicModel string) bool {
+	return itemServesFreeModelNormPtr(item, routeModel(publicModel))
+}
+
 func itemServesFreeModelNorm(item Item, want string) bool {
+	return itemServesFreeModelNormPtr(&item, want)
+}
+
+func itemServesFreeModelNormPtr(item *Item, want string) bool {
 	if want == "" || len(item.FreeModels) == 0 {
 		return false
 	}
@@ -834,6 +849,7 @@ type Pool struct {
 	// candidate build/sort/region tally avoid a fresh alloc and (for sort)
 	// avoid swapping full Item values on every request.
 	routeCand   []int
+	priorities  []int // indexed by p.items, populated only for this priority pick
 	coreCands   []route.Candidate
 	regionTally map[string]int
 }
@@ -1547,10 +1563,19 @@ func (p *Pool) pickRouteLocked(q RouteQuery) (Item, bool) {
 	// existing failover loop excludes the picked account on error, which
 	// naturally falls through to the next priority.
 	items := p.items
-	if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
-		slices.SortStableFunc(cand, func(a, b int) int {
-			ia, ib := items[a], items[b]
-			pi, pj := q.PriorityResolver(ia), q.PriorityResolver(ib)
+	if priorityOrdered {
+		// The resolver walks the model pool. Resolve once per ready account,
+		// not twice per sort comparison, and reuse the result for projection.
+		if cap(p.priorities) < len(items) {
+			p.priorities = make([]int, len(items))
+		}
+		p.priorities = p.priorities[:len(items)]
+		for _, idx := range cand {
+			p.priorities[idx] = q.PriorityResolver(items[idx])
+		}
+		slices.SortFunc(cand, func(a, b int) int {
+			ia, ib := &items[a], &items[b]
+			pi, pj := p.priorities[a], p.priorities[b]
 			if pi != pj {
 				if pi < pj {
 					return -1
@@ -1633,117 +1658,23 @@ func (p *Pool) pickRouteLocked(q RouteQuery) (Item, bool) {
 	}
 	p.routeCand = cand
 	// All strategies pick from candidate indices — no per-request []Item materialize.
-	if useCoreRouteLive(strategy) {
-		picked := p.pickViaCoreLocked(items, cand, q, strategy, key)
-		p.lastPicked[key] = picked.ID
-		p.lastRegion[key] = itemRegion(picked)
-		return picked, true
-	}
-	if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
-		// Canvas priority defines strict tiers. cand is sorted by
-		// (priority asc, id asc), so the highest-priority ready tier is the
-		// contiguous prefix sharing cand[0]'s priority. Selection never leaves
-		// this tier while it has a ready account, so a request cannot escape to
-		// a later canvas seat (e.g. the final custom-API seat).
-		tierCand := topPriorityTierCand(items, cand, q.PriorityResolver)
-
-		var picked Item
-		pickedSet := false
-		// Same-tier session affinity wins inside the top tier so a multi-turn
-		// conversation keeps its provider-side session/prefix cache. A pin on a
-		// lower tier is deliberately ignored: canvas priority wins and the
-		// request must not escape to a later seat while an earlier seat still has
-		// a ready account.
-		if q.PreferAccount != "" {
-			if idx := candidateIndexByID(items, tierCand, q.PreferAccount); idx >= 0 {
-				picked = items[idx]
-				pickedSet = true
-			}
-		}
-		if !pickedSet {
-			// No same-tier pin: spread the tier's accounts by their own account
-			// weight (the console "priority" 1..100) and live health (error EMA,
-			// TTFB, in-flight). A wildcard seat shares one member weight, so the
-			// member resolver is dropped for in-tier scoring; keeping it would
-			// give every sibling the same base and collapse the choice back to
-			// ID order. ModelResolver is retained so adaptive samples stay keyed
-			// by the resolved upstream model.
-			tierQ := q
-			tierQ.WeightResolver = nil
-			picked = p.pickAdaptiveIdx(items, tierCand, tierQ, p.lastPicked[key])
-		}
-		p.lastPicked[key] = picked.ID
-		p.lastRegion[key] = itemRegion(picked)
-		return picked, true
-	}
-	var picked Item
-	switch strategy {
-	case RoutingStrategyAdaptive:
-		picked = p.pickAdaptiveIdx(items, cand, q, p.lastPicked[key])
-	case RoutingStrategyLeastBusy:
-		picked = pickLeastBusyIdx(items, cand, p.lastPicked[key])
-	case RoutingStrategyFillFirst:
-		picked = pickFillFirstWithWeightIdx(items, cand, q)
-	case RoutingStrategyWeightedRoundRobin:
-		weighted, ok := p.pickWeightedIdx(items, cand, key, q)
-		if !ok {
-			picked = items[cand[successorIndexIdx(items, cand, p.lastPicked[key])]]
-		} else {
-			// Differentiated weights: smooth weighted round-robin keeps the
-			// load proportional without bursting one high-weight account first.
-			picked = weighted
-		}
-	default:
-		picked = items[cand[successorIndexIdx(items, cand, p.lastPicked[key])]]
-	}
+	// Every strategy the pool can resolve is mapped onto core/route
+	// (TestEveryLiveStrategyUsesCoreRoute keeps that true), so the final pick is
+	// always SelectStateful; there is no second in-pool selection path.
+	picked := p.pickViaCoreLocked(items, cand, q, strategy, key)
 	p.lastPicked[key] = picked.ID
 	p.lastRegion[key] = itemRegion(picked)
 	return picked, true
 }
 
-// candidateIndexByID returns the index into cand (indices into p.items) for the
-// given account ID, or -1 when it is not a ready candidate for this query.
-func candidateIndexByID(items []Item, cand []int, id string) int {
-	for _, idx := range cand {
-		if items[idx].ID == id {
-			return idx
-		}
-	}
-	return -1
-}
-
-// topPriorityTierCand returns the contiguous prefix of a priority-sorted cand
-// that shares the highest-priority (lowest numeric) member priority. cand must
-// already be sorted by (priority asc, id asc); the sort in pickRouteLocked
-// guarantees that. It is a pure slice view (no allocation) so the caller can
-// run in-tier selection without materializing a second candidate set.
-func topPriorityTierCand(items []Item, cand []int, resolver func(Item) int) []int {
-	if len(cand) == 0 || resolver == nil {
-		return cand
-	}
-	top := resolver(items[cand[0]])
-	end := 1
-	for end < len(cand) && resolver(items[cand[end]]) == top {
-		end++
-	}
-	return cand[:end]
-}
-
 // preferAccountLocked resolves PreferAccount under p.mu. handled=true means the
 // pin path decided the outcome (ok may still be false for model-mismatch).
 func (p *Pool) preferAccountLocked(q RouteQuery, now time.Time) (Item, bool, bool) {
-	var pinned *Item
-	for i := range p.items {
-		if p.items[i].ID != q.PreferAccount {
-			continue
-		}
-		copy := p.items[i]
-		pinned = &copy
-		break
-	}
-	if pinned == nil {
+	idx := p.indexLocked(q.PreferAccount)
+	if idx < 0 {
 		return Item{}, false, false
 	}
+	pinned := &p.items[idx]
 	if _, skip := q.Excluded[pinned.ID]; skip {
 		return Item{}, false, false
 	}
@@ -1755,91 +1686,6 @@ func (p *Pool) preferAccountLocked(q RouteQuery, now time.Time) (Item, bool, boo
 		return *pinned, true, true
 	}
 	return Item{}, false, false
-}
-
-func pickFillFirstWithWeightIdx(items []Item, cand []int, q RouteQuery) Item {
-	picked := items[cand[0]]
-	for _, idx := range cand[1:] {
-		item := items[idx]
-		if routeItemWeight(item, q) > routeItemWeight(picked, q) ||
-			(routeItemWeight(item, q) == routeItemWeight(picked, q) && item.ID < picked.ID) {
-			picked = item
-		}
-	}
-	return picked
-}
-
-// pickLeastBusyIdx chooses the candidate with the fewest in-flight requests.
-// Ties rotate from lastID so a quiet pair does not pin forever.
-// cand is already ID-sorted by PickRoute, so a single forward scan finds the
-// successor among ties without allocating a secondary slice.
-func pickLeastBusyIdx(items []Item, cand []int, lastID string) Item {
-	minInFlight := items[cand[0]].InFlight
-	for _, idx := range cand[1:] {
-		if items[idx].InFlight < minInFlight {
-			minInFlight = items[idx].InFlight
-		}
-	}
-	first := -1
-	for _, idx := range cand {
-		item := items[idx]
-		if item.InFlight != minInFlight {
-			continue
-		}
-		if first < 0 {
-			first = idx
-		}
-		if lastID == "" || item.ID > lastID {
-			return item
-		}
-	}
-	return items[first]
-}
-
-// pickWeightedIdx runs smooth weighted round-robin when candidates have differing
-// weights. It reports false when every candidate shares one weight, which
-// leaves plain round-robin in charge: with a uniform pool the two are
-// equivalent, and the ID cursor is what keeps rotation stable across a
-// changing candidate set.
-func (p *Pool) pickWeightedIdx(items []Item, cand []int, key string, q RouteQuery) (Item, bool) {
-	total := int64(0)
-	uniform := true
-	first := routeItemWeight(items[cand[0]], q)
-	for _, idx := range cand {
-		weight := int64(routeItemWeight(items[idx], q))
-		total += weight
-		if weight != int64(first) {
-			uniform = false
-		}
-	}
-	if uniform || total <= 0 {
-		return Item{}, false
-	}
-	if p.weightCounter == nil {
-		p.weightCounter = map[string]map[string]int64{}
-	}
-	if p.weightCounter[key] == nil {
-		p.weightCounter[key] = map[string]int64{}
-	}
-	// Smooth WRR: add each candidate's weight to its running counter and take
-	// the largest, then subtract the total from the winner. This spreads picks
-	// evenly across a window instead of front-loading the heaviest candidate.
-	best := -1
-	var bestCurrent int64
-	for _, idx := range cand {
-		item := items[idx]
-		current := p.weightCounter[key][item.ID] + int64(routeItemWeight(item, q))
-		p.weightCounter[key][item.ID] = current
-		if best < 0 || current > bestCurrent {
-			best = idx
-			bestCurrent = current
-		}
-	}
-	if best < 0 {
-		return Item{}, false
-	}
-	p.weightCounter[key][items[best].ID] -= total
-	return items[best], true
 }
 
 // successorIndexIdx returns the position in cand of the first candidate ordered

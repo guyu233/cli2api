@@ -74,3 +74,51 @@ func BenchmarkPickRouteAdaptive(b *testing.B) {
 		}
 	}
 }
+
+func TestPriorityResolverRunsOncePerReadyAccount(t *testing.T) {
+	p := benchPickRoutePool(8)
+	calls := map[string]int{}
+	q := RouteQuery{PublicModel: "glm-5.3", StrategyOverride: AggregationStrategyPriority,
+		PriorityResolver: func(item Item) int {
+			calls[item.ID]++
+			if item.ID == "acc-07" {
+				return 0
+			}
+			return 1
+		},
+	}
+	if got, ok := p.PickRoute(q); !ok || got.ID != "acc-07" || len(calls) != 8 {
+		t.Fatalf("pick=%s calls=%v", got.ID, calls)
+	}
+	for id, count := range calls {
+		if count != 1 {
+			t.Fatalf("%s resolved %d times", id, count)
+		}
+	}
+}
+
+// Cover the cost of priority resolution, ordering and in-tier selection.
+func BenchmarkPickRouteAggregationPriority(b *testing.B) {
+	for _, n := range []int{8, 32, 128} {
+		b.Run(fmt.Sprintf("accounts=%d", n), func(b *testing.B) {
+			p := benchPickRoutePool(n)
+			priority := make(map[string]int, n)
+			for i := 0; i < n; i++ {
+				priority[fmt.Sprintf("acc-%02d", i)] = i % 4
+			}
+			q := RouteQuery{
+				PublicModel:      "glm-5.3",
+				ProviderFilter:   "qoder",
+				StrategyOverride: AggregationStrategyPriority,
+				PriorityResolver: func(item Item) int { return priority[item.ID] },
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, ok := p.PickRoute(q); !ok {
+					b.Fatal("expected pick")
+				}
+			}
+		})
+	}
+}

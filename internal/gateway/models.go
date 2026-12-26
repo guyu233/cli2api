@@ -64,8 +64,9 @@ func (h *Handler) HandleModels(w http.ResponseWriter, r *http.Request) {
 			models = control.PrefixModelEntries(models)
 		}
 	}
+	capabilities := h.catalogCapabilities()
 	for _, entry := range models {
-		caps := h.advertisedModelCapabilities(entry)
+		caps := capabilities.advertisedModelCapabilities(entry)
 		for key, value := range caps {
 			entry[key] = value
 		}

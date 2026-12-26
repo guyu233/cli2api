@@ -104,6 +104,10 @@ func routeQuotaExceededRemaining(item Item, q RouteQuery, model string) bool {
 // package to this account and the package is credit-denominated. Such a set can
 // prove "no live positive balance"; mixed, unscoped, or non-credit data cannot.
 func fefoQuotaState(item Item, now time.Time) (earliest int64, depleted, tracked bool) {
+	return fefoQuotaStatePtr(&item, now)
+}
+
+func fefoQuotaStatePtr(item *Item, now time.Time) (earliest int64, depleted, tracked bool) {
 	quota := item.Quota
 	if quota == nil || len(quota.Packages) == 0 || quota.HasAddOn || quota.HasResourcePackage {
 		return 0, false, false
@@ -141,11 +145,15 @@ func fefoQuotaState(item Item, now time.Time) (earliest int64, depleted, tracked
 // fefoExpiry returns the nearest live package expiry for a paid model. A free
 // model never consumes credits, so it never creates FEFO priority or depletion.
 func fefoExpiry(item Item, publicModel string, now time.Time) (expiry int64, depleted bool) {
-	model := effectiveCreditModel(item, publicModel)
-	if model == "" || itemServesFreeModel(item, model) {
+	return fefoExpiryPtr(&item, publicModel, now)
+}
+
+func fefoExpiryPtr(item *Item, publicModel string, now time.Time) (expiry int64, depleted bool) {
+	model := effectiveCreditModel(*item, publicModel)
+	if model == "" || itemServesFreeModelPtr(item, model) {
 		return 0, false
 	}
-	earliest, depleted, tracked := fefoQuotaState(item, now)
+	earliest, depleted, tracked := fefoQuotaStatePtr(item, now)
 	if !tracked {
 		return 0, false
 	}
@@ -209,6 +217,10 @@ func fefoDayCandidateIdx(items []Item, cand []int, publicModel string, now time.
 }
 
 func fefoQuotaRemaining(item Item) (float64, bool) {
+	return fefoQuotaRemainingPtr(&item)
+}
+
+func fefoQuotaRemainingPtr(item *Item) (float64, bool) {
 	quota := item.Quota
 	if quota == nil || strings.TrimSpace(quota.FetchedAt) == "" {
 		return 0, false

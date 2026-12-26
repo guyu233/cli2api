@@ -161,24 +161,7 @@ func topAggPriorityTier(cands []Candidate) []Candidate {
 	if len(cands) == 0 {
 		return cands
 	}
-	sorted := true
-	for i := 1; i < len(cands); i++ {
-		if cands[i].AggPriority < cands[i-1].AggPriority ||
-			(cands[i].AggPriority == cands[i-1].AggPriority && cands[i].ID < cands[i-1].ID) {
-			sorted = false
-			break
-		}
-	}
-	if !sorted {
-		sortedCands := append([]Candidate(nil), cands...)
-		sort.SliceStable(sortedCands, func(i, j int) bool {
-			if sortedCands[i].AggPriority != sortedCands[j].AggPriority {
-				return sortedCands[i].AggPriority < sortedCands[j].AggPriority
-			}
-			return sortedCands[i].ID < sortedCands[j].ID
-		})
-		cands = sortedCands
-	}
+	// filterCandidates owns ordering; regional filtering preserves it.
 	top := cands[0].AggPriority
 	end := 1
 	for end < len(cands) && cands[end].AggPriority == top {
@@ -187,10 +170,21 @@ func topAggPriorityTier(cands []Candidate) []Candidate {
 	return cands[:end]
 }
 
+// candidateOrderedBefore is the order a strategy consumes candidates in:
+// (AggPriority asc, ID asc) for canvas priority so the top tier is a contiguous
+// prefix, plain ID order for every other strategy.
+func candidateOrderedBefore(strategy Strategy, prev, next *Candidate) bool {
+	if strategy == StrategyAggPriority && prev.AggPriority != next.AggPriority {
+		return prev.AggPriority < next.AggPriority
+	}
+	return prev.ID < next.ID
+}
+
 func filterCandidates(q Query, items []Candidate) []Candidate {
-	// Fast path: when every input is admissible and already ID-sorted (the
-	// executor Pool projects pre-filtered, ID-sorted candidates), return the
-	// input slice directly instead of copying and re-sorting on every pick.
+	// Fast path: when every input is admissible and already in the order the
+	// strategy consumes (the executor Pool projects pre-filtered, ordered
+	// candidates), return the input slice directly instead of copying and
+	// re-sorting on every pick.
 	allMatch := true
 	sorted := true
 	for i := range items {
@@ -202,7 +196,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 			allMatch = false
 			break
 		}
-		if i > 0 && items[i-1].ID > it.ID {
+		if i > 0 && candidateOrderedBefore(q.Strategy, it, &items[i-1]) {
 			sorted = false
 		}
 	}
@@ -212,7 +206,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 		}
 		out := make([]Candidate, len(items))
 		copy(out, items)
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, &out[i], &out[j]) })
 		return out
 	}
 	out := make([]Candidate, 0, len(items))
@@ -231,7 +225,7 @@ func filterCandidates(q Query, items []Candidate) []Candidate {
 		}
 		out = append(out, it)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool { return candidateOrderedBefore(q.Strategy, &out[i], &out[j]) })
 	return out
 }
 
@@ -254,8 +248,9 @@ func pickRoundRobin(cands []Candidate, st *State) Candidate {
 	return cands[idx]
 }
 
-// pickLeastBusy mirrors executor.pickLeastBusyIdx: min InFlight, ties rotate
-// from LastID among the ID-sorted candidate set.
+// pickLeastBusy is the only least-busy implementation: the pool's live pick
+// runs this through SelectStateful. Minimum InFlight wins, ties rotate from
+// LastID among the ID-sorted candidate set.
 func pickLeastBusy(cands []Candidate, st *State) Candidate {
 	minInFlight := cands[0].InFlight
 	for _, it := range cands[1:] {
@@ -293,7 +288,8 @@ func successorIndex(cands []Candidate, lastID string) int {
 	return index
 }
 
-// pickSmoothWRR mirrors executor.pickWeightedIdx. Returns ok=false when every
+// pickSmoothWRR is the only smooth weighted round-robin implementation: the
+// pool's live pick runs this through SelectStateful. Returns ok=false when every
 // candidate shares one weight (caller falls back to round-robin).
 func pickSmoothWRR(cands []Candidate, st *State) (Candidate, bool) {
 	if len(cands) == 0 {

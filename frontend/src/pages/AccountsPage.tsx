@@ -10,7 +10,8 @@ import {
   Plus,
   UploadSimple,
 } from '@phosphor-icons/react'
-import { AccountCard, type AccountBusyKind, type CheckinFeedback } from '@/components/account/AccountCard'
+import { type AccountBusyKind, type CheckinFeedback } from '@/components/account/AccountCard'
+import { AccountCardRow, type CardAction } from '@/components/account/AccountCardRow'
 import { AccountCheckinRecordsModal } from '@/components/account/AccountCheckinRecordsModal'
 import { AccountModelsModal } from '@/components/account/AccountModelsModal'
 import { EditAccountModal } from '@/components/account/EditAccountModal'
@@ -60,6 +61,11 @@ import {
   formatQuotaAmount,
   type AccountRow,
 } from '@/lib/account'
+import {
+  createAccountSync,
+  mergeAccountSnapshot,
+  mergeSingleAccount,
+} from '@/lib/accountSync'
 import { accountProviderFamilyLabel } from '@/lib/provider'
 import { ProviderMark } from '@/components/ProviderMark'
 import { BatchImportConfirmModal } from '@/components/account/BatchImportConfirmModal'
@@ -166,11 +172,20 @@ export function AccountsPage() {
   const [priorityById, setPriorityById] = useState<Record<string, number>>({})
   const [quotaRefreshing, setQuotaRefreshing] = useState(false)
   const [checkinAllRunning, setCheckinAllRunning] = useState(false)
-  const pageOpenedAt = useRef(Date.now())
   const aliveRef = useRef(true)
   const reloadSeq = useRef(0)
+  /**
+   * Single ordering authority for the three writers of an account row (list
+   * reload, single-account refresh, SSE event). Decisions use the server event
+   * sequence only, never the browser clock, so a skewed client or a slow
+   * response cannot resurrect older state.
+   */
+  const [accountSync] = useState(() => createAccountSync())
   const reloadAccounts = useCallback(async (refresh = false) => {
     const seq = ++reloadSeq.current
+    // Stamp the read with the newest event seq already seen: the server cannot
+    // answer with state older than those events.
+    const issuedSeq = accountSync.issueSeq()
     try {
       const [response, coverage] = await Promise.all([
         fetchAccounts(refresh),
@@ -182,7 +197,9 @@ export function AccountsPage() {
       // the SSE handler all reload concurrently; without this guard a slow
       // early response overwrites a newer toggle/rename/quota state.
       if (seq !== reloadSeq.current) return next
-      setAccounts(next)
+      // Per-account ordering: a row that already received a newer event keeps
+      // its current object instead of being reverted by this snapshot.
+      setAccounts((current) => mergeAccountSnapshot(current, next, accountSync, issuedSeq).rows)
       const byAccount: Record<string, ModelCoverageAccount> = {}
       for (const entry of coverage?.accounts || []) {
         if (entry.account_id) byAccount[entry.account_id] = entry
@@ -192,7 +209,7 @@ export function AccountsPage() {
     } finally {
       if (seq === reloadSeq.current) setAccountsLoading(false)
     }
-  }, [])
+  }, [accountSync])
 
   const refreshAccountsInBatches = useCallback(async (ids: string[], forceQuota = true) => {
     const accountIds = [...new Set(ids)]
@@ -206,9 +223,10 @@ export function AccountsPage() {
     for (let start = 0; start < accountIds.length; start += ACCOUNT_REFRESH_BATCH_SIZE) {
       const batch = accountIds.slice(start, start + ACCOUNT_REFRESH_BATCH_SIZE)
       await Promise.all(batch.map(async (id) => {
+        const issuedSeq = accountSync.issueSeq()
         try {
           const refreshed = await refreshAccount(id, { quota: forceQuota })
-          setAccounts((current) => current.map((account) => account.id === id ? refreshed : account))
+          setAccounts((current) => mergeSingleAccount(current, refreshed, accountSync, issuedSeq).rows)
         } catch (error) {
           // Surface the failure to the caller instead of swallowing it: a
           // batch where every account failed must not report success.
@@ -219,47 +237,47 @@ export function AccountsPage() {
       }))
     }
     return { total, failed: failures.size, errors: [...failures.values()] }
-  }, [])
+  }, [accountSync])
 
   const onAccountEvent = useCallback((event: ServerEvent) => {
-    const fresh = () => {
-      const eventAt = Date.parse(event.time)
-      return Number.isFinite(eventAt) && eventAt >= pageOpenedAt.current - 30_000
+    // Every frame advances the server high-water mark, including the types
+    // this page does not render, so a later read is stamped correctly.
+    const seq = Number(event.seq)
+    if (!accountSync.noteEvent(seq)) return
+    /** Applies `patch` only when this event is newer than the row's state. */
+    const apply = (id: string | undefined, patch: (account: AccountRow) => AccountRow) => {
+      if (!id) return
+      if (!accountSync.acceptEvent(id, seq)) return
+      setAccounts((current) => current.map((account) => account.id === id ? patch(account) : account))
     }
     if (event.type === 'account') {
       const data = (event.data || {}) as AccountStateEvent
-      const id = data.account_id || event.account_id
-      if (!id || !fresh()) return
-      setAccounts((current) => current.map((account) => account.id === id ? applyAccountStateEvent(account, data) : account))
+      apply(data.account_id || event.account_id, (account) => applyAccountStateEvent(account, data))
       return
     }
     if (event.type === 'quota') {
       const data = (event.data || {}) as QuotaStateEvent
-      const id = data.account_id || event.account_id
-      if (!id || !data.quota || !fresh()) return
-      setAccounts((current) => current.map((account) => account.id === id ? { ...account, quota: data.quota } : account))
+      if (!data.quota) return
+      apply(data.account_id || event.account_id, (account) => ({ ...account, quota: data.quota }))
       return
     }
     if (event.type === 'checkin_status') {
       const data = (event.data || {}) as CheckinStatusStateEvent
-      const id = data.account_id || event.account_id
-      if (!id || !fresh()) return
       // Status sync is a read. It must not move the claim time or open the
       // transient check-in banner.
-      setAccounts((current) => current.map((account) => account.id === id
-        ? {
-            ...account,
-            last_checkin_status: data.status || account.last_checkin_status,
-            last_checkin_msg: data.message || account.last_checkin_msg,
-            last_checkin_synced_at: data.synced_at || account.last_checkin_synced_at,
-          }
-        : account))
+      apply(data.account_id || event.account_id, (account) => ({
+        ...account,
+        last_checkin_status: data.status || account.last_checkin_status,
+        last_checkin_msg: data.message || account.last_checkin_msg,
+        last_checkin_synced_at: data.synced_at || account.last_checkin_synced_at,
+      }))
       return
     }
     if (event.type === 'checkin') {
       const data = (event.data || {}) as CheckinStateEvent
       const id = data.account_id || event.account_id
-      if (!id || !fresh()) return
+      if (!id) return
+      if (!accountSync.acceptEvent(id, seq)) return
       const status = String(data.status || '').toLowerCase()
       const kind: CheckinFeedback['kind'] = status === 'already' || status === 'skipped'
         ? status
@@ -280,7 +298,7 @@ export function AccountsPage() {
         : account))
       setCheckinFeedbackById((current) => ({ ...current, [id]: { kind, message: message || undefined } }))
     }
-  }, [t])
+  }, [accountSync, t])
   useAccountEvents(onAccountEvent)
 
   useEffect(() => {
@@ -318,6 +336,88 @@ export function AccountsPage() {
     }
   }, [reloadAccounts, refreshAccountsInBatches])
 
+  // Stable card-action dispatch. AccountCardRow receives this one callback
+  // (identity never changes across renders), which forwards to the latest
+  // render's handlers through a ref. This is what lets React.memo skip
+  // re-rendering every account card when only one card's state changed.
+  const cardActionRef = useRef<(action: CardAction) => void>(() => undefined)
+  const onCardAction = useCallback((action: CardAction) => cardActionRef.current(action), [])
+  useEffect(() => {
+    cardActionRef.current = (action: CardAction) => {
+      switch (action.kind) {
+        case 'patChange':
+          setPatById((current) => ({ ...current, [action.id]: action.value }))
+          return
+        case 'callbackChange':
+          setCallbackById((current) => ({ ...current, [action.id]: action.value }))
+          return
+        case 'submitCallback':
+          // oxlint-disable-next-line react/immutability
+          void onCallback(action.id)
+          return
+        case 'deviceLogin':
+          // oxlint-disable-next-line react/immutability
+          void onDeviceLogin(action.id, action.loginMethod)
+          return
+        case 'patLogin':
+          // oxlint-disable-next-line react/immutability
+          void onPat(action.id)
+          return
+        case 'export':
+          // oxlint-disable-next-line react/immutability
+          void onExport(action.id)
+          return
+        case 'refresh':
+          // oxlint-disable-next-line react/immutability
+          void onRefreshAccount(action.id)
+          return
+        case 'delete':
+          setConfirmId(action.id)
+          return
+        case 'toggle':
+          // oxlint-disable-next-line react/immutability
+          void onToggle(action.id, action.selected)
+          return
+        case 'toggleAutoCheckin':
+          // oxlint-disable-next-line react/immutability
+          void onToggleAutoCheckin(action.id, action.selected)
+          return
+        case 'checkin':
+          // oxlint-disable-next-line react/immutability
+          void onCheckin(action.id)
+          return
+        case 'claimStudentCredit':
+          // oxlint-disable-next-line react/immutability
+          void onClaimStudentCredit(action.id)
+          return
+        case 'viewCheckins':
+          setCheckinHistoryId(action.id)
+          return
+        case 'edit':
+          setEditId(action.id)
+          return
+        case 'toggleAuthPanel':
+          setAuthPanelId((current) => (current === action.id ? null : action.id))
+          return
+        case 'viewModels':
+          setModelsId(action.id)
+          return
+        case 'clearCooldown':
+          // oxlint-disable-next-line react/immutability
+          void onClearCooldown(action.id, action.model)
+          return
+        case 'pullOverage':
+          // oxlint-disable-next-line react/immutability
+          void onPullOverage(action.id)
+          return
+        case 'toggleOverage':
+          // oxlint-disable-next-line react/immutability
+          void onToggleOverage(action.id, action.enabled)
+          return
+      }
+    }
+  })
+
   function checkinPolicyFor(account: AccountRow) {
     return providers.find((provider) => provider.id === account.provider)?.regions.find((region) => region.id === account.region)?.checkin
   }
@@ -350,6 +450,13 @@ export function AccountsPage() {
     const name = nameById[account.id]
     const inflight = inflightById[account.id]
     const priority = priorityById[account.id]
+    // Preserve object identity when no optimistic override exists for this
+    // account. Rebuilding every object on each render breaks React.memo on the
+    // account card rows and re-renders all cards whenever any override map is
+    // non-empty (e.g. during a single card's toggle in flight).
+    if (enabled === undefined && name === undefined && inflight === undefined && priority === undefined) {
+      return account
+    }
     let next = account
     if (enabled !== undefined) next = { ...next, enabled }
     if (name !== undefined) next = { ...next, name }
@@ -618,9 +725,10 @@ export function AccountsPage() {
   async function onPullOverage(id: string) {
     toast({ id: `overage-${id}`, type: 'loading', title: t('overagePull') })
     setAccountBusy(id, 'overage-pull')
+    const issuedSeq = accountSync.issueSeq()
     try {
       const refreshed = await pullAccountOverage(id)
-      setAccounts((current) => current.map((account) => account.id === id ? refreshed : account))
+      setAccounts((current) => mergeSingleAccount(current, refreshed, accountSync, issuedSeq).rows)
       toast({ id: `overage-${id}`, type: 'success', title: t('toastOveragePulled') })
     } catch (error) {
       toast({
@@ -637,9 +745,10 @@ export function AccountsPage() {
   async function onToggleOverage(id: string, enabled: boolean) {
     toast({ id: `overage-${id}`, type: 'loading', title: t('overageTitle') })
     setAccountBusy(id, 'overage-switch')
+    const issuedSeq = accountSync.issueSeq()
     try {
       const refreshed = await setAccountOverage(id, enabled)
-      setAccounts((current) => current.map((account) => account.id === id ? refreshed : account))
+      setAccounts((current) => mergeSingleAccount(current, refreshed, accountSync, issuedSeq).rows)
       toast({ id: `overage-${id}`, type: 'success', title: t(enabled ? 'toastOverageOn' : 'toastOverageOff') })
     } catch (error) {
       toast({
@@ -1140,7 +1249,7 @@ export function AccountsPage() {
 
       <section className="grid auto-rows-[minmax(280px,auto)] gap-2.5 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         {pagedRows.map((account) => (
-          <AccountCard
+          <AccountCardRow
             key={account.id}
             account={account}
             coverage={coverageByAccount[account.id]}
@@ -1148,34 +1257,19 @@ export function AccountsPage() {
             authPanelOpen={authPanelId === account.id}
             browserLogin={browserLoginFor(account)}
             patLogin={patLoginFor(account)}
-            authUrl={urlById[account.id]}
-            note={noteById[account.id]}
+            authUrl={urlById[account.id] || ''}
+            note={noteById[account.id] || ''}
             pat={patById[account.id] || ''}
-            t={t}
-            onPatChange={(value) => setPatById((current) => ({ ...current, [account.id]: value }))}
             callbackUrl={callbackById[account.id] || ''}
-            onCallbackChange={(value) => setCallbackById((current) => ({ ...current, [account.id]: value }))}
-            onSubmitCallback={() => void onCallback(account.id)}
-            onDeviceLogin={(loginMethod) => void onDeviceLogin(account.id, loginMethod)}
-            onPatLogin={() => void onPat(account.id)}
-            onExport={() => void onExport(account.id)}
-            onRefresh={() => void onRefreshAccount(account.id)}
-            onDelete={() => setConfirmId(account.id)}
-            onToggle={(selected) => void onToggle(account.id, selected)}
+            t={t}
             checkinDefaultTime={settings?.checkin_times[account.provider || '']}
             checkinTimezone={checkinTimezoneFor(account)}
-            onToggleAutoCheckin={checkinPolicyFor(account) ? (selected) => void onToggleAutoCheckin(account.id, selected) : undefined}
-            onCheckin={checkinPolicyFor(account) ? () => void onCheckin(account.id) : undefined}
-            onClaimStudentCredit={account.provider === 'codearts' ? () => void onClaimStudentCredit(account.id) : undefined}
+            canCheckin={Boolean(checkinPolicyFor(account))}
+            canClaimStudentCredit={account.provider === 'codearts'}
+            canKiroOverage={account.provider === 'kiro'}
             checkinFeedback={checkinFeedbackById[account.id] ?? null}
-            onViewCheckins={checkinPolicyFor(account) ? () => setCheckinHistoryId(account.id) : undefined}
-            onEdit={() => setEditId(account.id)}
-            onToggleAuthPanel={() => setAuthPanelId((current) => current === account.id ? null : account.id)}
-            onViewModels={() => setModelsId(account.id)}
-            onClearCooldown={(model) => void onClearCooldown(account.id, model)}
-            onPullOverage={account.provider === 'kiro' ? () => void onPullOverage(account.id) : undefined}
-            onToggleOverage={account.provider === 'kiro' ? (enabled) => void onToggleOverage(account.id, enabled) : undefined}
             overageWritable={account.overage_writable !== false}
+            onAction={onCardAction}
           />
         ))}
       </section>

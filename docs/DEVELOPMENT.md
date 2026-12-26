@@ -6,7 +6,7 @@ status: canonical
 read-when: 本地构建 / 跑测试 / 发布维护者版本时
 summary: 本地构建与校验命令，以及维护者发布流程（workflow_dispatch、unreleased fragments、归档 PR）。
 related: [CONTRIBUTING.md, docs/ARCHITECTURE_SUMMARY.md]
-last-updated: 2026-12-19
+last-updated: 2026-12-26
 ---
 
 # Development
@@ -80,6 +80,9 @@ go test ./internal/translate -bench='BenchmarkSanitizeChatToolNames|BenchmarkNat
 #   BenchmarkNativeResponsesToolNames               ~14 us/op  6.8 KB  122 allocs (120-turn body; reuses the parsed tools members)
 #   BenchmarkAnthropicStreamConversionLongText      ~2.9 ms/op ~2.13 MB 5348 allocs (200 KB completion; text not retained)
 
+# End-to-end gateway baseline (assembled server + in-process upstream; metrics, matrix and clock caveats in docs/PERF.md)
+go test ./internal/server -run '^$' -bench BenchmarkGatewayEndToEnd -benchmem -benchtime=300ms -count=1
+
 # Local pprof archive (gitignored): docs/PERF.md → artifacts/perf/
 # CLI2API_ENGINE is a no-op ModeV2 env: docs/MIGRATION.md
 # codec/legacy removed (W22); remaining checklist: docs/v2-delete-checklist.md
@@ -110,6 +113,30 @@ Build and start the container from source:
 cd deploy
 docker compose up -d --build
 ```
+
+## Linux image acceptance
+
+The container CI job loads the local `linux/amd64` build without pushing it.
+The release job checks both platform manifests and tests the same immutable
+image index that will be promoted. Both jobs start the bundled server and
+updater with a private Unix socket, temporary SQLite data, and no external
+network access. The checks cover console assets, restart, legacy migration,
+and the transition from maintenance to ready after explicit recovery.
+
+To rehearse with local Linux binaries and Node.js 22.13+ (no Docker required),
+run from the repository root with port 3010 free:
+
+```bash
+export EXPECTED_VERSION=v0.0.0 EXPECTED_SHA="$(git rev-parse HEAD)"
+flags="-X github.com/caigee-cmd/cli2api/internal/buildinfo.Version=$EXPECTED_VERSION -X github.com/caigee-cmd/cli2api/internal/buildinfo.Commit=$EXPECTED_SHA"
+CGO_ENABLED=0 go build -ldflags "$flags" -o dist/rehearsal/qoder-api-proxy ./cmd/server
+CGO_ENABLED=0 go build -ldflags "$flags" -o dist/rehearsal/cli2api-updater ./cmd/updater
+node scripts/check-release-image.mjs dist/rehearsal
+```
+
+This checks the binaries, not the container packaging or host rollback. To
+check a local Docker image built with matching version and commit arguments,
+run `bash scripts/check-release-image.sh "$(docker image inspect --format '{{.Id}}' cli2api:ci)"`.
 
 ## Maintainer release
 

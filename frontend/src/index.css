@@ -258,7 +258,11 @@ body {
   animation: usage-share-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transition: opacity 160ms ease;
 }
-.usage-share[data-hover] .usage-share__row:not([data-active]) { opacity: 0.4; }
+/* Hover emphasis must not dim row text: 0.4 opacity drops both the label and
+   the muted percentage below WCAG AA on the light surface (measured 2.84:1
+   and 1.8:1). Emphasis comes from the active row background and the dimmed
+   bar segments instead; only the colour swatch fades. */
+.usage-share[data-hover] .usage-share__row:not([data-active]) .usage-share__swatch { opacity: 0.45; }
 .usage-share__hit {
   display: flex;
   align-items: center;

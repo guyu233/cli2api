@@ -6,7 +6,7 @@ status: current
 read-when: 理解三个公共入口与上游协议的关系、改 Responses 原生链路或评估 ChatRequest 边界时
 summary: 三个公共入口的当前转发方式。Responses 在 adapter 声明原生能力时保留原文；Chat 与 Messages 在 adapter 声明 Chat/Messages 原生能力时保留原文，否则先译成 ChatRequest。Codex 两条路径共用同一套上游约束。
 related: [AGENTS.md, docs/ARCHITECTURE_SUMMARY.md, docs/REFACTORING.md, docs/DEVELOPMENT.md]
-last-updated: 2026-12-19
+last-updated: 2026-12-26
 ---
 
 # 原生协议请求的现状与后续
@@ -50,7 +50,9 @@ last-updated: 2026-12-19
 
 兼容转换 `Compat()` 会试一次，但失败不再挡住请求。随后：
 
-1. 原文可翻译成 `ChatRequest` 时，路由候选不按原生能力过滤；网关用 `PrefersNativeResponses` 作为非流式提示。executor 对选中的账号尝试 `NativeResponsesStreamer`：每次尝试从原文取一份副本，带上 `providers.RequestOptions`（目前只有本次上游模型 id，system 永透传）。流式转发上游 SSE；`stream:false` 仍向上游要 SSE，再由 `translate.CollectResponses` 取出终态 `response` 对象。该账号没有 `NativeResponses` 或返回 `ErrUnsupported` 时，在同一次尝试里回退到该账号的 chat 链路；其他上游错误不降级。
+1. 原文可翻译成 `ChatRequest` 时，路由候选不按原生能力过滤；网关用 `PrefersNativeResponses` 作为非流式提示。executor 对选中的账号尝试 `NativeResponsesStreamer`：每次尝试从原文取一份副本，带上 `providers.RequestOptions`（目前只有本次上游模型 id，system 永透传）。流式转发上游 SSE；`stream:false` 仍向上游要 SSE，再由 `translate.CollectResponses` 取出终态 `response` 对象。
+   - **流式**：该账号没有 `NativeResponses` 或返回 `ErrUnsupported` 时，在同一次尝试里回退到该账号的 chat 链路；其他上游错误不降级。
+   - **非流式**：该账号没有 `NativeResponses`，或 adapter 对本次请求返回 `ErrUnsupported` 时，executor 在任何上游调用之前返回 `ErrUnsupported`，由网关改走 `ChatNonStream`。非流式路径不会先发一条 chat 流再丢弃，因此一次请求只产生一次上游生成，也不会把会话绑定到一个没有真正服务的账号上。
 2. 原文不能翻译成 `ChatRequest` 时，网关要求 strict native 路径（`HasNativeResponsesRoute` 先确认有路由）：executor 只把有 `NativeResponses` 的进程内账号作为候选；没有原生候选时返回 `unsupported_request`，不会改走有损的 Chat 重建。
 3. 原生流式失败且已经开始向客户端写响应后，不再换号重放。
 
@@ -117,7 +119,7 @@ Chat/Messages 翻译路径还会先做消息到 item 的重建（tool 结果变�
 - 原生流式转发上游事件，不压成 chat delta。namespace 工具名在响应里还原。
 - 原生非流式只取 `response.completed` 或 `response.incomplete` 上的完整 `response` 对象，不经 `ChatOutcome`。
 - `response.failed` 记为错误。事件已经转给客户端时，不再追加第二条错误帧。
-- strict native 路径的候选耗尽后不自动改走有损的 Chat 重建；没有原生候选且兼容转换也失败时，请求直接失败。可翻译的 preferred 路径在选中账号缺少原生能力或返回 `ErrUnsupported` 时才回退该账号的 chat 链路。
+- strict native 路径的候选耗尽后不自动改走有损的 Chat 重建；没有原生候选且兼容转换也失败时，请求直接失败。可翻译的 preferred 路径在选中账号缺少原生能力或返回 `ErrUnsupported` 时才回退：流式在同一次尝试里回退到该账号的 chat 链路，非流式不发起上游调用，交给网关的 `ChatNonStream`。
 - 协议不兼容不给账号加冷却。上游的限流、认证和可用性错误仍走原来的分类。
 - 响应已经开始写给客户端之后不换上游再拼一段。
 - 原文、加密内容和凭证不进默认日志。
@@ -130,7 +132,8 @@ fake 测试证明字段按上面的清单改写、其余成员留下来、失败
 
 本轮已补齐（网关侧，模拟与单跳 bridge 测试覆盖）：
 
-- Anthropic ↔ Responses 请求/响应与流式单跳转换（重要字段有损时返回 `unsupported_capability`）；当存在对应 native 路由时直接使用，不走 OpenAI Chat 双跳。
+- Anthropic ↔ Responses 请求/响应与流式单跳转换（重要字段有损时返回 `unsupported_capability`）；当存在对应 native 路由时直接使用，不走 OpenAI Chat 双跳。请求无法无损转换到 Anthropic Messages 时不再整体拒绝：网关跳过 bridge，改由 native Responses 或 chat 路径处理，只有在没有任何其他路径可以服务时才返回 `unsupported_capability`。
+- Responses → Anthropic 非流式 bridge 与其他非流式路径一样受路由总时限约束：预算耗尽时取消在途 attempt 并归类为 `route_deadline`，不给账号加冷却；流式 bridge 在预算耗尽后不再开始新的 attempt。
 - `previous_response_id` 与网关侧 `conversation` 加密状态（按 API Key、session 和 response ID 隔离，带 TTL 与大小上限；无外部主密钥或存储不可用时 fail-closed）。
 
 仍未做：

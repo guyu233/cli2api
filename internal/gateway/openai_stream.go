@@ -43,11 +43,23 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 	scanner := bufio.NewScanner(countedBody)
 	scanner.Buffer(*scanBuf, maxSSELineSize)
 	sawDone := false
+	// Visible output must arrive before the upstream terminal frame. Snapshot
+	// it at the first [DONE] so a trailing content/tool frame cannot rescue an
+	// otherwise empty terminal stream.
+	sawOutputBeforeDone := false
 	var frame []string
 	var out []byte
 	var streamErr error
 	normalizer := newOpenAIToolNormalizer()
 	argsFlushed := false
+
+	markOutput := func() {
+		stats.SawOutput = true
+		if stats.FirstTokenAt == nil {
+			now := time.Now()
+			stats.FirstTokenAt = &now
+		}
+	}
 
 	flushToolArguments := func() error {
 		if argsFlushed {
@@ -71,6 +83,16 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 			}
 		}
 		return nil
+	}
+	noteFinish := func(finishBefore string) error {
+		if normalizer.finish == "" {
+			return nil
+		}
+		stats.FinishReason = normalizer.finish
+		if sawDone && normalizer.finish != finishBefore {
+			stats.DoneBeforeFinish = true
+		}
+		return flushToolArguments()
 	}
 
 	flushFrame := func() error {
@@ -104,6 +126,7 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 		completeDataRewritten := ""
 		dropCompleteData := false
 		if completePayload {
+			finishBefore := normalizer.finish
 			needsToolArgs := frameMentionsOpenAIToolArgs(fullPayload)
 			needsNameRestore := len(toolNames) > 0 && frameMentionsChatToolName(fullPayload, toolNames)
 			mustRewrite := needsNameRestore || strings.Contains(fullPayload, `"tool_calls"`)
@@ -121,17 +144,14 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 								completeDataRewritten = string(encoded)
 							}
 						}
-						if normalizer.finish != "" {
-							if err := flushToolArguments(); err != nil {
-								return err
-							}
+						if err := noteFinish(finishBefore); err != nil {
+							return err
 						}
 					}
 				}
 			}
-			if stats.FirstTokenAt == nil && SSEDeltaHasToken("data: "+fullPayload) {
-				now := time.Now()
-				stats.FirstTokenAt = &now
+			if !stats.SawOutput && SSEDeltaHasToken("data: "+fullPayload) {
+				markOutput()
 			}
 		}
 		// Standards-compliant multi-line data fields form one payload. Valid JSON
@@ -171,12 +191,23 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 					payload = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 				}
 				if payload == "[DONE]" {
+
 					if err := flushToolArguments(); err != nil {
 						return err
 					}
+					if !sawDone {
+						sawOutputBeforeDone = stats.SawOutput
+					}
 					sawDone = true
 					stats.SawDone = true
+					stats.SawUpstreamDone = true
 				} else if payload != "" {
+					// Detect output on the original frame: tool normalization
+					// may remove tool_calls and rewrite the line before it is
+					// written, but the tokens were still produced. Once output
+					// has been observed, skip the JSON probe on every later
+					// content frame to keep the hot path allocation-free.
+					sawToken := !stats.SawOutput && SSEDeltaHasToken(line)
 					// Decode/remarsal only when the frame may need tool-args
 					// normalization, finish-triggered flush, or tool-name restore.
 					// Content/reasoning deltas stay byte-for-byte (same idea as the
@@ -184,6 +215,7 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 					needsToolArgs := frameMentionsOpenAIToolArgs(payload)
 					needsNameRestore := len(toolNames) > 0 && frameMentionsChatToolName(payload, toolNames)
 					if needsToolArgs || needsNameRestore {
+						finishBefore := normalizer.finish
 						var decoded map[string]any
 						if json.Unmarshal([]byte(payload), &decoded) == nil {
 							if _, ok := decoded["choices"]; ok {
@@ -191,30 +223,24 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 									restoreOpenAIStreamToolNames(decoded, toolNames)
 								}
 								if relayed := normalizer.absorb(decoded); relayed == nil {
-									if stats.FirstTokenAt == nil && SSEDeltaHasToken(line) {
-										now := time.Now()
-										stats.FirstTokenAt = &now
+									if err := noteFinish(finishBefore); err != nil {
+										return err
 									}
-									if normalizer.finish != "" {
-										if err := flushToolArguments(); err != nil {
-											return err
-										}
+									if sawToken {
+										markOutput()
 									}
 									continue nextLine
 								} else if encoded, err := json.Marshal(relayed); err == nil {
 									line = "data: " + string(encoded)
 								}
-								if normalizer.finish != "" {
-									if err := flushToolArguments(); err != nil {
-										return err
-									}
+								if err := noteFinish(finishBefore); err != nil {
+									return err
 								}
 							}
 						}
 					}
-					if stats.FirstTokenAt == nil && SSEDeltaHasToken(line) {
-						now := time.Now()
-						stats.FirstTokenAt = &now
+					if sawToken {
+						markOutput()
 					}
 				}
 			}
@@ -226,6 +252,9 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 			if stream.StringMayCarryFinishReason(fullPayload) {
 				if fr := SSEDeltaFinishReason("data: " + fullPayload); fr != "" {
 					stats.FinishReason = fr
+					if sawDone {
+						stats.DoneBeforeFinish = true
+					}
 				}
 			}
 			if stream.StringMayCarryUsage(fullPayload) {
@@ -256,6 +285,9 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 				if stream.StringMayCarryFinishReason(line) {
 					if fr := SSEDeltaFinishReason(line); fr != "" {
 						stats.FinishReason = fr
+						if sawDone {
+							stats.DoneBeforeFinish = true
+						}
 					}
 				}
 				if stream.StringMayCarryUsage(line) {
@@ -317,8 +349,15 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 	if streamErr != nil {
 		return stats, streamErr
 	}
+	if sawDone && (!sawOutputBeforeDone || stats.DoneBeforeFinish) {
+		streamErr := executor.StreamIncompleteError()
+		if writeErr := writeStructuredStreamError(writer, streamErr); writeErr != nil {
+			return stats, writeErr
+		}
+		return stats, streamErr
+	}
 	if !sawDone {
-		if stats.FinishReason != "" && (stats.FirstTokenAt != nil || stats.SSEEventCount > 0) {
+		if stats.FinishReason != "" && stats.SawOutput {
 			// finish_reason without [DONE]: salvage only when tool arguments are
 			// complete enough to flush. Truncated/invented-empty tool turns stay
 			// incomplete so clients do not treat a fake [DONE] as success.
@@ -331,6 +370,7 @@ func relayOpenAIStreamWithUsageSource(w http.ResponseWriter, body io.Reader, too
 			}
 			sawDone = true
 			stats.SawDone = true
+			stats.GatewaySynthesizedDone = true
 			if err := flushToolArguments(); err != nil {
 				return stats, err
 			}

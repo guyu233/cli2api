@@ -60,7 +60,7 @@ func (e ChatExecutor) nativeAnthropicCapable(ctx context.Context, item Item, mod
 
 func (e ChatExecutor) nativeAnthropicRouteLoop(ctx context.Context, req translate.ChatRequest, prefer, providerFilter string, stream bool) routeLoop {
 	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
-	loop.eligible = func(item Item) bool { return e.nativeAnthropicCapable(ctx, item, req.Model, stream) }
+	loop.eligible = func(item Item) bool { return e.nativeAnthropicCapable(ctx, item, loop.attemptModel(item, req), stream) }
 	if loop.plan != nil {
 		e.applyAggregateAttemptBudget(&loop, req.Model)
 	} else {
@@ -77,12 +77,63 @@ func (e ChatExecutor) HasNativeAnthropicRoute(ctx context.Context, req translate
 		return false
 	}
 	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
-	loop.eligible = func(item Item) bool { return e.nativeAnthropicCapable(ctx, item, req.Model, true) }
+	loop.eligible = func(item Item) bool {
+		return e.nativeAnthropicCapable(ctx, item, loop.attemptModel(item, req), req.Stream)
+	}
 	query := e.routeQuery(loop.prefer, loop.providerFilter, loop.regionFilter, req.Model, loop.allowed, nil, loop.eligible, loop.plan)
 	if loop.plan != nil && loop.plan.lockSeatGroup > 0 {
 		query = applyFirstSeatLock(query, loop.plan)
 	}
 	return e.Pool.LenRoute(query) > 0
+}
+
+// ResponsesRouteHints checks the same ready set and priority tier for all
+// transports. A lower-priority Messages seat must not commandeer a request
+// merely because it implements the bridge. A chat fallback requires a real
+// implementation; an unconvertible Messages-only account isn't one.
+type ResponsesRouteHints struct {
+	Bridge, Native, Chat          bool
+	AnyNative, AnyBridge, AnyChat bool
+}
+
+func (e ChatExecutor) ResponsesRouteHints(ctx context.Context, req translate.ChatRequest, prefer, providerFilter string) ResponsesRouteHints {
+	var hints ResponsesRouteHints
+	if e.Providers == nil || e.Pool == nil {
+		return hints
+	}
+	loop := e.newRouteLoop(ctx, prefer, providerFilter, req)
+	q := e.routeQuery(loop.prefer, loop.providerFilter, loop.regionFilter, req.Model, loop.allowed, nil, nil, loop.plan)
+	if loop.plan != nil && loop.plan.lockSeatGroup > 0 {
+		q = applyFirstSeatLock(q, loop.plan)
+	}
+	top := int(^uint(0) >> 1)
+	pinned := false
+	for _, item := range e.Pool.ReadyItems(q) {
+		model := loop.attemptModel(item, req)
+		native := e.nativeResponsesCapable(ctx, item, model)
+		bridge := e.nativeAnthropicCapable(ctx, item, model, req.Stream)
+		a, _ := e.Providers.Get(itemProvider(item))
+		chat := a.Chat != nil || !isInProcessItem(item)
+		hints.AnyChat = hints.AnyChat || chat
+		hints.AnyNative = hints.AnyNative || native
+		hints.AnyBridge = hints.AnyBridge || bridge
+		priority := 0
+		if q.PriorityResolver != nil {
+			priority = q.PriorityResolver(item)
+		}
+		pin := item.ID == loop.prefer && loop.prefer != ""
+		if priority > top || (priority == top && pinned && !pin) {
+			continue
+		}
+		if priority < top || pin {
+			top, pinned = priority, pin
+			hints.Native, hints.Bridge, hints.Chat = false, false, false
+		}
+		hints.Native = hints.Native || native
+		hints.Bridge = hints.Bridge || bridge
+		hints.Chat = hints.Chat || (!native && !bridge && chat)
+	}
+	return hints
 }
 
 func callNativeAnthropicNonStream(ctx context.Context, adapter providers.Adapter, item Item, raw json.RawMessage, req translate.ChatRequest, options providers.RequestOptions) (body json.RawMessage, resolved providers.ResolvedChat, err error) {
@@ -152,7 +203,16 @@ func (e ChatExecutor) NativeAnthropicResponsesNonStream(ctx context.Context, req
 	if len(rawResponses) == 0 {
 		return result, &translate.ProtocolCapabilityError{Field: "body", Capability: "anthropic_messages", Message: "Responses request body required"}
 	}
-	loop := e.nativeAnthropicRouteLoop(ctx, req, prefer, providerFilter, false)
+	// The bridge is a non-stream path, so it carries the same route wall-clock
+	// budget as ChatNonStream: attempts are canceled when the budget runs out
+	// and an expired budget is classified as a route deadline, never as an
+	// account failure that would cool a merely slow account.
+	requestCtx := ctx
+	routeDeadline := time.Now().Add(e.routeWallClockBudget())
+	routeCtx, cancelRoute := context.WithDeadline(ctx, routeDeadline)
+	defer cancelRoute()
+	loop := e.nativeAnthropicRouteLoop(routeCtx, req, prefer, providerFilter, false)
+	loop.deadline = routeDeadline
 	defer func() { result.Routing = loop.routing.Source }()
 	for loop.index < loop.attempts {
 		item, err := loop.selectNext(e, req.Model)
@@ -183,20 +243,40 @@ func (e ChatExecutor) NativeAnthropicResponsesNonStream(ctx context.Context, req
 			release()
 			continue
 		}
-		attemptCtx := ctx
+		attemptCtx := routeCtx
 		var cancel context.CancelFunc
 		if e.NonStreamTimeout > 0 {
-			attemptCtx, cancel = context.WithTimeout(ctx, e.NonStreamTimeout)
+			attemptCtx, cancel = context.WithTimeout(routeCtx, e.NonStreamTimeout)
 		}
 		anthropicReq := req
 		anthropicReq.Protocol = translate.ClientProtocolAnthropic
 		anthropicReq.Model = model
 		started := time.Now()
 		anthropicBody, resolved, callErr := callNativeAnthropicNonStream(attemptCtx, adapter, item, anthropicRaw, anthropicReq, providers.RequestOptions{Model: model})
+		// Observe the timeout before cleanup: cancel() sets Err even when
+		// an adapter returned its own cancellation, not a timer expiry.
+		timedOut := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 		if cancel != nil {
 			cancel()
 		}
-		if callErr != nil && ctx.Err() == nil && attemptCtx.Err() != nil && (errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled)) {
+		if requestCtx.Err() != nil {
+			// Some adapters return a late success after the caller disconnects.
+			// Do not bind the session, mark the account or start a retry.
+			callErr = requestCtx.Err()
+		} else if errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
+			// The whole route ran out of wall-clock budget. Record the attempt
+			// and stop without cooling the account: slowness is not a failure
+			// signal, and no further candidate may start after the deadline.
+			classified := routeDeadlineClassified()
+			release()
+			e.recordAttempt(ctx, accounts.RequestAttempt{
+				AttemptIndex: i, AccountID: item.ID, StartedAt: started, FinishedAt: ptrTime(time.Now().UTC()),
+				RouteModel: model, Status: accounts.AttemptStatusError,
+				ErrorKind: classified.Kind, ErrorCode: classified.Code, ErrorMessage: classified.Message,
+			})
+			return NativeResponseResult{AttemptCount: i + 1, AccountID: item.ID, Provider: item.Provider}, NewExecutionError(classified, routeCtx.Err())
+		}
+		if callErr != nil && ctx.Err() == nil && timedOut && (errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled)) {
 			callErr = fmt.Errorf("%w: upstream did not finish within %s", providers.ErrNonStreamTimeout, e.NonStreamTimeout)
 		}
 		if callErr == nil {
@@ -272,6 +352,14 @@ func (e ChatExecutor) NativeAnthropicResponsesStream(ctx context.Context, req tr
 	loop := e.nativeAnthropicRouteLoop(ctx, req, prefer, providerFilter, true)
 	defer func() { result.Routing = loop.routing.Source }()
 	for loop.index < loop.attempts {
+		if loop.wallClockExpired() {
+			// The route budget is gone before this attempt started. A streaming
+			// bridge keeps the caller's context for the body, so the budget is
+			// enforced before a retry rather than by canceling a context the
+			// relay still reads from.
+			classified := routeDeadlineClassified()
+			return StreamResult{AttemptCount: loop.index}, NewExecutionError(classified, context.DeadlineExceeded)
+		}
 		item, err := loop.selectNext(e, req.Model)
 		if err != nil {
 			attempts, accountID, provider, pickErr := loop.pickFailure(err)
@@ -303,6 +391,10 @@ func (e ChatExecutor) NativeAnthropicResponsesStream(ctx context.Context, req tr
 		anthropicReq := req
 		anthropicReq.Protocol = translate.ClientProtocolAnthropic
 		anthropicReq.Model = model
+		// The attempt keeps the caller's context so the relayed body stays
+		// readable after this function returns; the route budget is enforced by
+		// the pre-attempt guard above and by the failover gate, not by a
+		// deadline that would cancel a committed stream.
 		headGuard, headCtx := providers.NewHeadDeadline(ctx, e.StreamFirstByte)
 		started := time.Now()
 		resp, resolved, callErr := callNativeAnthropicStream(headCtx, adapter, item, anthropicRaw, anthropicReq, providers.RequestOptions{Model: model})

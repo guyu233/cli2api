@@ -42,45 +42,25 @@ import { LatencyStats } from '@/components/ui/LatencyStats'
 import { computeOutputTokensPerSecond, formatBytes, formatLatency, formatTokensPerSecond } from '@/lib/format'
 import { SearchBar } from '@/components/ui/SearchBar'
 import { TimeRangePicker } from '@/components/ui/TimeRangePicker'
-import { dateValueToISO, isoToDateValue, defaultRangeValue, type DateRangeValue } from '@/components/ui/timeRange'
+import { dateValueToISO, defaultRangeValue, type DateRangeValue } from '@/components/ui/timeRange'
 import { useI18n } from '@/hooks/useI18n'
 import { useApiKeyOptions } from '@/hooks/useApiKeyOptions'
 import { accountProviderFamilyLabel, accountProviderLabel } from '@/lib/provider'
-
-type PageTab = 'requests' | 'runtime'
-type RequestFilter = 'all' | 'ok' | 'incomplete' | 'error' | 'canceled'
-type RuntimeFilter = 'all' | 'info' | 'warn' | 'error'
-type StreamFilter = 'all' | 'stream' | 'sync'
-type TimeRange = 'all' | '1h' | '24h' | '7d' | 'custom'
-type ErrorKindFilter = 'all' | 'quota' | 'rate_limit' | 'auth' | 'not_ready' | 'unavailable' | 'invalid_request' | 'model_not_available'
-
-function statusColor(status?: string): 'success' | 'warning' | 'danger' | 'default' {
-  if (status === 'ok') return 'success'
-  if (status === 'streaming' || status === 'started' || status === 'incomplete' || status === 'failover') return 'warning'
-  if (status === 'error' || status === 'canceled') return 'danger'
-  return 'default'
-}
-
-function levelDot(level?: string) {
-  if (level === 'error') return 'danger'
-  if (level === 'warn') return undefined
-  return 'ok'
-}
-
-function runtimeLevelColor(level?: string): 'success' | 'warning' | 'danger' | 'default' {
-  if (level === 'error') return 'danger'
-  if (level === 'warn') return 'warning'
-  if (level === 'info') return 'success'
-  return 'default'
-}
-
-/** Cheap page fingerprint so quiet polls can skip setState when nothing moved. */
-function runtimeListKey(items: RuntimeLogEntry[]) {
-  if (!items.length) return '0'
-  const head = items[0]
-  const tail = items[items.length - 1]
-  return `${items.length}:${head.id}:${head.time}:${tail.id}:${tail.time}`
-}
+import { createLoadCoordinator } from '@/lib/loadCoordinator'
+import {
+  buildLogsUrl,
+  parseLogsUrl,
+  rangeFromPreset,
+  runtimeListKey,
+  statusColor,
+  runtimeLevelColor,
+  type PageTab,
+  type RequestFilter,
+  type RuntimeFilter,
+  type StreamFilter,
+  type TimeRange,
+  type ErrorKindFilter,
+} from '@/lib/logsPageState'
 
 function formatTime(value?: string | null, lang: 'en' | 'zh' = 'zh') {
   if (!value) return '—'
@@ -201,74 +181,10 @@ function formatCredit(value?: number | null) {
   return String(Math.round(value * 10000) / 10000)
 }
 
-const REQUEST_FILTERS: RequestFilter[] = ['all', 'ok', 'incomplete', 'error', 'canceled']
-const ERROR_KINDS: ErrorKindFilter[] = ['all', 'quota', 'rate_limit', 'auth', 'not_ready', 'unavailable', 'invalid_request', 'model_not_available']
-const TIME_RANGES: TimeRange[] = ['all', '1h', '24h', '7d', 'custom']
-
-type UrlFilters = {
-  requestFilter: RequestFilter
-  requestId: string
-  accountFilter: string
-  apiKeyFilter: string
-  modelFilter: string
-  providerFilter: string
-  streamFilter: StreamFilter
-  errorKind: ErrorKindFilter
-  timeRange: TimeRange
-  customRange: DateRangeValue | null
-}
-
-/** Request-log filters from the URL (?status=&account=&api_key=&model=&error_kind=&stream=&id=&range=&from=&to=). */
-function parseLogsUrl(params: URLSearchParams): UrlFilters {
-  const pick = <T extends string>(value: string | null, allowed: T[], fallback: T) =>
-    (allowed as string[]).includes(value ?? '') ? (value as T) : fallback
-  const start = isoToDateValue(params.get('from'))
-  const end = isoToDateValue(params.get('to'))
-  const custom = start && end ? { start, end } : null
-  const stream = params.get('stream')
-  return {
-    requestFilter: pick(params.get('status'), REQUEST_FILTERS, 'all'),
-    requestId: params.get('id') ?? '',
-    accountFilter: params.get('account') ?? '',
-    apiKeyFilter: params.get('api_key') ?? '',
-    modelFilter: params.get('model') ?? '',
-    providerFilter: params.get('provider') ?? '',
-    streamFilter: stream === 'stream' || stream === 'true' ? 'stream' : stream === 'sync' || stream === 'false' ? 'sync' : 'all',
-    errorKind: pick(params.get('error_kind'), ERROR_KINDS, 'all'),
-    timeRange: custom ? 'custom' : pick(params.get('range'), TIME_RANGES, '1h'),
-    customRange: custom,
-  }
-}
-
-function buildLogsUrl(filters: UrlFilters) {
-  const params = new URLSearchParams()
-  if (filters.requestFilter !== 'all') params.set('status', filters.requestFilter)
-  if (filters.requestId) params.set('id', filters.requestId)
-  if (filters.accountFilter) params.set('account', filters.accountFilter)
-  if (filters.apiKeyFilter) params.set('api_key', filters.apiKeyFilter)
-  if (filters.modelFilter) params.set('model', filters.modelFilter)
-  if (filters.providerFilter) params.set('provider', filters.providerFilter)
-  if (filters.streamFilter !== 'all') params.set('stream', filters.streamFilter)
-  if (filters.errorKind !== 'all') params.set('error_kind', filters.errorKind)
-  const from = filters.timeRange === 'custom' ? dateValueToISO(filters.customRange?.start) : undefined
-  const to = filters.timeRange === 'custom' ? dateValueToISO(filters.customRange?.end, true) : undefined
-  if (from && to) {
-    params.set('from', from)
-    params.set('to', to)
-  } else if (filters.timeRange !== '1h') {
-    params.set('range', filters.timeRange)
-  }
-  return params.toString()
-}
-
-function rangeFromPreset(preset: TimeRange) {
-  if (preset === 'all' || preset === 'custom') return { from: undefined as string | undefined, to: undefined as string | undefined }
-  const now = new Date()
-  const from = new Date(now)
-  if (preset === '1h') from.setHours(from.getHours() - 1)
-  if (preset === '24h') from.setHours(from.getHours() - 24)
-  if (preset === '7d') from.setDate(from.getDate() - 7)
-  return { from: from.toISOString(), to: now.toISOString() }
+function levelDot(level?: string) {
+  if (level === 'error') return 'danger'
+  if (level === 'warn') return undefined
+  return 'ok'
 }
 
 export function LogsPage() {
@@ -309,8 +225,14 @@ export function LogsPage() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
   const detailRequestRef = useRef(0)
-  const requestListSeq = useRef(0)
-  const runtimeListSeq = useRef(0)
+  /**
+   * One coordinator per list. It owns ticket order (only the newest load may
+   * write) and the manual-in-flight counter that keeps the 3-second poll from
+   * racing a manual refresh. Counters, not seq-guarded flags: a superseded
+   * load must still release its slot or the page stays loading forever.
+   */
+  const [requestLoads] = useState(() => createLoadCoordinator())
+  const [runtimeLoads] = useState(() => createLoadCoordinator())
   const [clearOpen, setClearOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -471,7 +393,7 @@ export function LogsPage() {
   }
 
   const loadRequests = useCallback(async (quiet = false) => {
-    const seq = ++requestListSeq.current
+    const ticket = requestLoads.begin(quiet)
     if (!quiet) setLoading(true)
     try {
       const range = requestId
@@ -493,26 +415,28 @@ export function LogsPage() {
         limit: pageSize,
         offset: (currentPage - 1) * pageSize,
       })
-      if (seq !== requestListSeq.current) return
+      // A load superseded by a newer one must not repaint older rows.
+      if (!ticket.isLatest()) return
       setRequests(result.items || [])
       setTotal(result.total || 0)
       setError('')
     } catch (err) {
-      if (seq !== requestListSeq.current) return
+      if (!ticket.isLatest()) return
       if (!quiet) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      if (seq === requestListSeq.current && !quiet) {
+      ticket.release()
+      if (!quiet && requestLoads.manualInFlight() === 0) {
         setLoading(false)
         setBooted(true)
       }
     }
-  }, [requestFilter, requestId, accountFilter, apiKeyFilter, modelFilter, providerFilter, streamFilter, errorKind, timeRange, customRange, currentPage, pageSize])
+  }, [requestFilter, requestId, accountFilter, apiKeyFilter, modelFilter, providerFilter, streamFilter, errorKind, timeRange, customRange, currentPage, pageSize, requestLoads])
 
   const runtimeSnapshotRef = useRef({ items: runtime, total: runtimeTotal })
   runtimeSnapshotRef.current = { items: runtime, total: runtimeTotal }
 
   const loadRuntime = useCallback(async (quiet = false) => {
-    const seq = ++runtimeListSeq.current
+    const ticket = runtimeLoads.begin(quiet)
     if (!quiet) setLoading(true)
     try {
       const result = await fetchRuntimeLogs({
@@ -522,7 +446,7 @@ export function LogsPage() {
         limit: runtimePageSize,
         offset: (currentRuntimePage - 1) * runtimePageSize,
       })
-      if (seq !== runtimeListSeq.current) return
+      if (!ticket.isLatest()) return
       const items = result.items || []
       const total = result.total ?? 0
       // Quiet polls: skip setState when the page fingerprint is unchanged.
@@ -537,15 +461,16 @@ export function LogsPage() {
       setRuntimeTotal(total)
       setError('')
     } catch (err) {
-      if (seq !== runtimeListSeq.current) return
+      if (!ticket.isLatest()) return
       if (!quiet) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      if (seq === runtimeListSeq.current && !quiet) {
+      ticket.release()
+      if (!quiet && runtimeLoads.manualInFlight() === 0) {
         setLoading(false)
         setBooted(true)
       }
     }
-  }, [runtimeFilter, runtimeQuery, runtimeAccount, currentRuntimePage, runtimePageSize])
+  }, [runtimeFilter, runtimeQuery, runtimeAccount, currentRuntimePage, runtimePageSize, runtimeLoads])
 
   const load = useCallback(async (quiet = false) => {
     if (tab === 'requests') await loadRequests(quiet)
@@ -568,7 +493,9 @@ export function LogsPage() {
     let last = 0
     const RUNTIME_POLL_MS = 3000
     const tick = () => {
-      if (document.hidden || inFlight) return
+      // Never overlap a poll with itself, and never start one while a manual
+      // (non-quiet) load is still in flight.
+      if (document.hidden || inFlight || !runtimeLoads.canPoll()) return
       inFlight = true
       last = Date.now()
       void loadRuntime(true).finally(() => { inFlight = false })
@@ -597,7 +524,7 @@ export function LogsPage() {
       stop()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [tab, currentRuntimePage, loadRuntime])
+  }, [tab, currentRuntimePage, loadRuntime, runtimeLoads])
 
   const shownFrom = total === 0 ? 0 : (currentPage - 1) * pageSize + 1
   const shownTo = Math.min(total, currentPage * pageSize)
