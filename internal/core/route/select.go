@@ -254,8 +254,9 @@ func pickRoundRobin(cands []Candidate, st *State) Candidate {
 	return cands[idx]
 }
 
-// pickLeastBusy mirrors executor.pickLeastBusyIdx: min InFlight, ties rotate
-// from LastID among the ID-sorted candidate set.
+// pickLeastBusy is the only least-busy implementation: the pool's live pick
+// runs this through SelectStateful. Minimum InFlight wins, ties rotate from
+// LastID among the ID-sorted candidate set.
 func pickLeastBusy(cands []Candidate, st *State) Candidate {
 	minInFlight := cands[0].InFlight
 	for _, it := range cands[1:] {
@@ -293,7 +294,8 @@ func successorIndex(cands []Candidate, lastID string) int {
 	return index
 }
 
-// pickSmoothWRR mirrors executor.pickWeightedIdx. Returns ok=false when every
+// pickSmoothWRR is the only smooth weighted round-robin implementation: the
+// pool's live pick runs this through SelectStateful. Returns ok=false when every
 // candidate shares one weight (caller falls back to round-robin).
 func pickSmoothWRR(cands []Candidate, st *State) (Candidate, bool) {
 	if len(cands) == 0 {

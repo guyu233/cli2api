@@ -2,8 +2,9 @@ package route
 
 import "math"
 
-// Adaptive scoring + weighted pick (Bifrost-inspired). Exploration floor and
-// score weights must stay in lockstep with executor.Pool.pickAdaptiveIdx.
+// Adaptive scoring + weighted pick (Bifrost-inspired). This is the only
+// adaptive implementation: the pool's live pick scores candidates through
+// AdaptiveScoreWithQuota inside SelectStateful.
 const (
 	AdaptiveErrorWeight   = 0.85
 	AdaptiveLatencyWeight = 0.35

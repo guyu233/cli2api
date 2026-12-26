@@ -6,6 +6,35 @@ import (
 	"github.com/caigee-cmd/cli2api/internal/core/route"
 )
 
+// projectCoreCandidate builds the core/route candidate for one item that
+// already passed the pool's readiness filters. It is the single projection the
+// live pick scores, so tests replay exactly what production sees.
+func (p *Pool) projectCoreCandidate(item Item, q RouteQuery, now time.Time, coreStrat route.Strategy, strategy string) route.Candidate {
+	// Fill only the fields this strategy consumes: FEFO expiry/family are FEFO
+	// only, live health samples and the credit boost are Adaptive / AggPriority
+	// only. Both cost a per-candidate scan or map lookup that the other
+	// strategies never read.
+	needFEFO := coreStrat == route.StrategyFEFO
+	needAdaptive := coreStrat == route.StrategyAdaptive || coreStrat == route.StrategyAggPriority
+	c := candidateFromRoutableItem(item, q, now, needFEFO)
+	if needAdaptive {
+		attachAdaptiveSample(&c, p, item, q, now)
+		// R28's expiring-credit urgency only reaches the live pick here:
+		// SelectStateful scores Adaptive / AggPriority candidates through
+		// AdaptiveScoreWithQuota, which reads Candidate.QuotaBoost.
+		c.QuotaBoost = adaptiveQuotaBoost(item, q, now)
+	}
+	if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
+		c.AggPriority = q.PriorityResolver(item)
+		// Match in-tier adaptive: drop WeightResolver so Priority is account weight.
+		c.Priority = routeItemWeight(item, RouteQuery{
+			PublicModel:   q.PublicModel,
+			ModelResolver: q.ModelResolver,
+		})
+	}
+	return c
+}
+
 // pickViaCoreLocked selects among cand indices through core/route.SelectStateful.
 // Must run under p.mu. Caller has already applied readiness / region / FEFO
 // filters to cand. Live final pick always uses SelectStateful for mapped
@@ -16,34 +45,12 @@ func (p *Pool) pickViaCoreLocked(items []Item, cand []int, q RouteQuery, strateg
 	if !ok {
 		coreStrat = route.StrategyRoundRobin
 	}
-	// Fill only the fields this strategy consumes: FEFO expiry/family are FEFO
-	// only, live health samples are Adaptive / AggPriority only. Both cost a
-	// per-candidate scan or map lookup that the other strategies never read.
-	needFEFO := coreStrat == route.StrategyFEFO
-	needAdaptive := coreStrat == route.StrategyAdaptive || coreStrat == route.StrategyAggPriority
 	cands := p.coreCands[:0]
 	if cap(cands) < len(cand) {
 		cands = make([]route.Candidate, 0, len(cand))
 	}
 	for _, idx := range cand {
-		item := items[idx]
-		c := candidateFromRoutableItem(item, q, now, needFEFO)
-		if needAdaptive {
-			attachAdaptiveSample(&c, p, item, q, now)
-			// R28's expiring-credit urgency only reaches the live pick here:
-			// SelectStateful scores Adaptive / AggPriority candidates through
-			// AdaptiveScoreWithQuota, which reads Candidate.QuotaBoost.
-			c.QuotaBoost = adaptiveQuotaBoost(item, q, now)
-		}
-		if strategy == AggregationStrategyPriority && q.PriorityResolver != nil {
-			c.AggPriority = q.PriorityResolver(item)
-			// Match in-tier adaptive: drop WeightResolver so Priority is account weight.
-			c.Priority = routeItemWeight(item, RouteQuery{
-				PublicModel:   q.PublicModel,
-				ModelResolver: q.ModelResolver,
-			})
-		}
-		cands = append(cands, c)
+		cands = append(cands, p.projectCoreCandidate(items[idx], q, now, coreStrat, strategy))
 	}
 	p.coreCands = cands
 	roll := adaptiveRandFloat64()
@@ -84,9 +91,4 @@ func (p *Pool) pickViaCoreLocked(items []Item, cand []int, q RouteQuery, strateg
 		}
 	}
 	return items[cand[0]]
-}
-
-func useCoreRouteLive(strategy string) bool {
-	_, ok := coreRouteStrategy(strategy)
-	return ok
 }

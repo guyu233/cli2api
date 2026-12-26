@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
@@ -35,26 +34,6 @@ func priorityInTierPlan() *AggregatePlan {
 			{Provider: "codearts", Region: "cn", Model: "m", Priority: 2, Weight: 50},
 		},
 	})
-}
-
-func TestTopPriorityTierCandIsContiguousPrefix(t *testing.T) {
-	items := []Item{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"}}
-	prio := map[string]int{"a": 0, "b": 0, "c": 0, "d": 1, "e": 2}
-	resolver := func(it Item) int { return prio[it.ID] }
-	cand := []int{0, 1, 2, 3, 4}
-
-	if got := topPriorityTierCand(items, cand, resolver); !reflect.DeepEqual(got, []int{0, 1, 2}) {
-		t.Fatalf("top tier = %v, want [0 1 2]", got)
-	}
-	if got := topPriorityTierCand(items, cand, func(Item) int { return 0 }); len(got) != len(cand) {
-		t.Fatalf("uniform tier = %v, want all %d candidates", got, len(cand))
-	}
-	if got := topPriorityTierCand(items, nil, resolver); got != nil {
-		t.Fatalf("empty cand = %v, want nil", got)
-	}
-	if got := topPriorityTierCand(items, cand, nil); !reflect.DeepEqual(got, cand) {
-		t.Fatalf("nil resolver = %v, want original cand", got)
-	}
 }
 
 // The defining invariant of ordered routing: while the highest-priority ready
