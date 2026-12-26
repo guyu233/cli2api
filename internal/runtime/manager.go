@@ -105,13 +105,19 @@ type Manager struct {
 	// catalog refresh) that touch the pool or store. Close stops new ones,
 	// cancels runCtx, and waits for them before the backing store closes so
 	// SQLite never has an in-flight query during shutdown.
-	bgClosed       bool
-	bgWG           sync.WaitGroup
-	processes      map[string]ManagedProcess
-	restarts       map[string]int
-	restartBackoff map[string]int
-	recovering     map[string]bool
-	recoverPending map[string]string
+	bgClosed bool
+	bgWG     sync.WaitGroup
+	// staleQuotaRunning is the single-flight guard for the background
+	// stale-quota sweep. A sweep can take up to 10s per stale account, so the
+	// maintenance loop starts it as a tracked background task instead of
+	// running it inline; the guard keeps two sweeps from overlapping and
+	// fighting over the per-account probe ladder. Guarded by mu.
+	staleQuotaRunning bool
+	processes         map[string]ManagedProcess
+	restarts          map[string]int
+	restartBackoff    map[string]int
+	recovering        map[string]bool
+	recoverPending    map[string]string
 	// startEpoch increments whenever an external start claims an account. A
 	// recovery goroutine captures the epoch when launched and abandons its
 	// state writes once the epoch moves, so a re-enable cannot be clobbered
@@ -781,15 +787,17 @@ func (m *Manager) Close() error {
 
 // goBackground runs fn on a goroutine owned by the Manager lifecycle. Tasks
 // admitted before Close are waited for by Close; tasks arriving after Close
-// are dropped instead of starting against a closing store.
-func (m *Manager) goBackground(fn func()) {
+// are dropped instead of starting against a closing store. It reports whether
+// the task was admitted, so a caller that owns a single-flight flag can clear
+// it again when the task never started.
+func (m *Manager) goBackground(fn func()) bool {
 	if m == nil || fn == nil {
-		return
+		return false
 	}
 	m.mu.Lock()
 	if m.bgClosed {
 		m.mu.Unlock()
-		return
+		return false
 	}
 	m.bgWG.Add(1)
 	m.mu.Unlock()
@@ -797,6 +805,7 @@ func (m *Manager) goBackground(fn func()) {
 		defer m.bgWG.Done()
 		fn()
 	}()
+	return true
 }
 
 const persistRetryBackoff = 500 * time.Millisecond
