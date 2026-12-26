@@ -626,10 +626,17 @@ func itemWeight(item Item) int {
 // normalized by accounts.PrepareCreateAggregation (1..1_000_000), so they are
 // used as-is; only account weights go through NormalizeWeight (1..100).
 func routeItemWeight(item Item, q RouteQuery) int {
+	return routeItemWeightPtr(&item, &q)
+}
+
+// routeItemWeightPtr avoids copying the large Item/RouteQuery structs on the
+// per-candidate pick path. A non-nil resolver still receives the Item value
+// because its signature is part of the aggregation callback contract.
+func routeItemWeightPtr(item *Item, q *RouteQuery) int {
 	if q.WeightResolver != nil {
-		return q.WeightResolver(item)
+		return q.WeightResolver(*item)
 	}
-	return itemWeight(item)
+	return itemWeight(*item)
 }
 
 func itemReady(item Item) bool {
@@ -645,7 +652,15 @@ func itemServesFreeModel(item Item, publicModel string) bool {
 	return itemServesFreeModelNorm(item, routeModel(publicModel))
 }
 
+func itemServesFreeModelPtr(item *Item, publicModel string) bool {
+	return itemServesFreeModelNormPtr(item, routeModel(publicModel))
+}
+
 func itemServesFreeModelNorm(item Item, want string) bool {
+	return itemServesFreeModelNormPtr(&item, want)
+}
+
+func itemServesFreeModelNormPtr(item *Item, want string) bool {
 	if want == "" || len(item.FreeModels) == 0 {
 		return false
 	}

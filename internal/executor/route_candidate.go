@@ -36,7 +36,7 @@ func coreRouteStrategy(strategy string) (route.Strategy, bool) {
 // SelectStateful re-checks admissibility on the projection, so the checks the
 // pool just performed are stamped true instead of recomputed (recomputing
 // repeats model normalization and schedule evaluation for every candidate).
-func candidateFromRoutableItem(item Item, q RouteQuery, now time.Time, needFEFO bool) route.Candidate {
+func candidateFromRoutableItem(item *Item, q *RouteQuery, now time.Time, needFEFO bool) route.Candidate {
 	c := route.Candidate{
 		ID:          item.ID,
 		Provider:    item.Provider,
@@ -46,14 +46,14 @@ func candidateFromRoutableItem(item Item, q RouteQuery, now time.Time, needFEFO 
 		MaxInFlight: item.MaxInFlight,
 		DownUntilOK: true,
 		HasModel:    true,
-		Priority:    routeItemWeight(item, q),
+		Priority:    routeItemWeightPtr(item, q),
 	}
 	if needFEFO {
-		model := effectiveModel(item, q)
-		c.FEFOExpiry, _ = fefoExpiry(item, model, now)
+		model := effectiveModel(*item, *q)
+		c.FEFOExpiry, _ = fefoExpiry(*item, model, now)
 		c.ProviderFamily = accounts.NormalizeProviderFamily(item.Provider)
-		c.FEFORemaining, c.FEFORemainingKnown = fefoQuotaRemaining(item)
-		c.FEFOResetAt = fefoQuotaResetAt(item, now)
+		c.FEFORemaining, c.FEFORemainingKnown = fefoQuotaRemaining(*item)
+		c.FEFOResetAt = fefoQuotaResetAt(*item, now)
 	}
 	return c
 }

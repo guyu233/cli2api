@@ -10,6 +10,13 @@ import (
 // already passed the pool's readiness filters. It is the single projection the
 // live pick scores, so tests replay exactly what production sees.
 func (p *Pool) projectCoreCandidate(item Item, q RouteQuery, now time.Time, coreStrat route.Strategy) route.Candidate {
+	return p.projectCoreCandidatePtr(&item, &q, now, coreStrat)
+}
+
+// projectCoreCandidatePtr is the hot-path projection: Item and RouteQuery are
+// large, so the per-candidate loop passes pointers instead of copying both
+// values on every account.
+func (p *Pool) projectCoreCandidatePtr(item *Item, q *RouteQuery, now time.Time, coreStrat route.Strategy) route.Candidate {
 	// Fill only the fields this strategy consumes: FEFO expiry/family are FEFO
 	// only, live health samples and the credit boost are Adaptive / AggPriority
 	// only. Both cost a per-candidate scan or map lookup that the other
@@ -22,7 +29,7 @@ func (p *Pool) projectCoreCandidate(item Item, q RouteQuery, now time.Time, core
 		// R28's expiring-credit urgency only reaches the live pick here:
 		// SelectStateful scores Adaptive / AggPriority candidates through
 		// AdaptiveScoreWithQuota, which reads Candidate.QuotaBoost.
-		c.QuotaBoost = adaptiveQuotaBoost(item, q, now)
+		c.QuotaBoost = adaptiveQuotaBoostPtr(item, q, now)
 	}
 	return c
 }
@@ -46,7 +53,7 @@ func (p *Pool) pickViaCoreLocked(items []Item, cand []int, q RouteQuery, strateg
 		q.WeightResolver = nil // within a tier use account weights, not member weights
 	}
 	for _, idx := range cand {
-		c := p.projectCoreCandidate(items[idx], q, now, coreStrat)
+		c := p.projectCoreCandidatePtr(&items[idx], &q, now, coreStrat)
 		if priorityOrdered {
 			c.AggPriority = p.priorities[idx]
 		}

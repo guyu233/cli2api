@@ -61,8 +61,12 @@ func adaptiveKey(accountID, model string) string {
 }
 
 func adaptiveRouteModel(item Item, q RouteQuery) string {
+	return adaptiveRouteModelPtr(&item, &q)
+}
+
+func adaptiveRouteModelPtr(item *Item, q *RouteQuery) string {
 	if q.ModelResolver != nil {
-		if model := strings.TrimSpace(q.ModelResolver(item)); model != "" {
+		if model := strings.TrimSpace(q.ModelResolver(*item)); model != "" {
 			return cooldownModelKey(model)
 		}
 	}
@@ -270,18 +274,22 @@ func peerLatencyMedianIdx(items []Item, cand []int, samples map[string]*adaptive
 // deliberately additive: a low-priority account with expiring credits can
 // compete for traffic without erasing the operator's base priority.
 func adaptiveQuotaBoost(item Item, q RouteQuery, now time.Time) float64 {
+	return adaptiveQuotaBoostPtr(&item, &q, now)
+}
+
+func adaptiveQuotaBoostPtr(item *Item, q *RouteQuery, now time.Time) float64 {
 	if item.Quota == nil {
 		return 0
 	}
-	model := adaptiveRouteModel(item, q)
-	if model == "" || itemServesFreeModel(item, model) {
+	model := adaptiveRouteModelPtr(item, q)
+	if model == "" || itemServesFreeModelPtr(item, model) {
 		return 0
 	}
-	expiry, depleted := fefoExpiry(item, model, now)
+	expiry, depleted := fefoExpiryPtr(item, model, now)
 	if depleted || expiry <= 0 {
 		return 0
 	}
-	remaining, known := fefoQuotaRemaining(item)
+	remaining, known := fefoQuotaRemainingPtr(item)
 	if !known || remaining < adaptiveQuotaMinRemaining {
 		return 0
 	}
@@ -316,8 +324,8 @@ func adaptiveScoreWeight(item Item, sample *adaptiveSample, peerMedian float64, 
 // attachAdaptiveSample adds the live health sample. Only Adaptive and
 // AggPriority consume Candidate.Adaptive; other strategies skip the model
 // normalization and map lookups entirely.
-func attachAdaptiveSample(c *route.Candidate, p *Pool, item Item, q RouteQuery, now time.Time) {
-	model := adaptiveRouteModel(item, q)
+func attachAdaptiveSample(c *route.Candidate, p *Pool, item *Item, q *RouteQuery, now time.Time) {
+	model := adaptiveRouteModelPtr(item, q)
 	if s := lookupAdaptiveSample(p.adaptive, item.ID, model); s != nil && s.samples > 0 {
 		fresh := s.updatedAt.IsZero() || now.Sub(s.updatedAt) <= adaptiveSampleTTL
 		c.Adaptive = &route.AdaptiveSample{
