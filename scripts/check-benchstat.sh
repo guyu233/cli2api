@@ -78,13 +78,13 @@ run_baseline_bench() {
   local pkg="$1" out="$2"
   (
     cd "$work/baseline"
-    GOGC=off go test -run '^$' -bench . -benchtime 200ms -count 6 "$pkg" > "$out"
+    GOGC=off go test -run '^$' -bench . -benchmem -benchtime 200ms -count 6 "$pkg" > "$out"
   )
 }
 
 run_candidate_bench() {
   local pkg="$1" out="$2"
-  GOGC=off go test -run '^$' -bench . -benchtime 200ms -count 6 "$pkg" > "$out"
+  GOGC=off go test -run '^$' -bench . -benchmem -benchtime 200ms -count 6 "$pkg" > "$out"
 }
 
 # A full git worktree keeps the baseline source independent of uncommitted

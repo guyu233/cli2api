@@ -56,7 +56,16 @@ jobs:
         run: |
           go test ./internal/core/admission -run 'Test(AdmissionMetrics|MemoryBudgetMetrics)' -count=1
           go test ./internal/logs -run 'TestRequestLedgerMetrics' -count=1
-      - name: Benchstat hot-path regression check (>10%)
+      - name: Linux loopback, persistence and normal-GC gateway checks
+        env:
+          GOGC: "100"
+          GOMAXPROCS: "2"
+          GOMEMLIMIT: 1600MiB
+          CLI2API_PROFILE_REQUESTS: "96"
+        run: |
+          go test ./internal/server -run '^TestGatewayLoopbackProfile$' -count=1 -v
+          go test ./internal/server -run '^$' -bench '^BenchmarkGatewayEndToEnd$' -benchmem -benchtime=150ms -count=1
+      - name: Benchstat hot-path regression check (>10%, incl. -benchmem)
         run: bash ./scripts/check-benchstat.sh
       - name: Validate bilingual changelog
         run: |
@@ -101,6 +110,19 @@ jobs:
             }
           }
           if ($Failed) { exit 1 }
+
+  macos-updater:
+    timeout-minutes: 20
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build the native updater and exercise offline rollback
+        run: |
+          go build -o "$RUNNER_TEMP/cli2api-updater" ./cmd/updater
+          go test -count=1 ./internal/updater -run '^TestRollbackDrill'
 
   worker:
     timeout-minutes: 15
@@ -169,11 +191,28 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           build-args: |
-            APP_VERSION=ci
+            APP_VERSION=v0.0.0
             APP_COMMIT=${{ github.sha }}
-            APP_BUILD_TIME=${{ github.run_started_at }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # Reuse the multi-platform build cache, loading only the native image.
+      # A valid SemVer exercises updater reconciliation, unlike a dev build.
+      - name: Load Linux candidate without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: cli2api:ci
+          build-args: |
+            APP_VERSION=v0.0.0
+            APP_COMMIT=${{ github.sha }}
+      - name: Exercise image startup, migration and recovery
+        env:
+          EXPECTED_VERSION: v0.0.0
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash scripts/check-release-image.sh "$(docker image inspect --format '{{.Id}}' cli2api:ci)"
 
   secrets:
     timeout-minutes: 15
