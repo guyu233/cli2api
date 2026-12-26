@@ -7,9 +7,16 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 )
 
-const defaultBodyBudgetChunk = int64(64 << 10)
+const (
+	defaultBodyBudgetChunk = int64(64 << 10)
+	// bodyBudgetGrowthWait bounds how long a reader that already owns budget
+	// bytes waits for another owner to release the last few bytes before
+	// surfacing a transient memory rejection.
+	bodyBudgetGrowthWait = 5 * time.Millisecond
+)
 
 // ErrBodyBudgetExhausted is returned when a body reader tries to grow past the
 // per-request BodyBudget limit.
@@ -303,7 +310,7 @@ func (r *bodyBudgetReader) Read(p []byte) (int, error) {
 	}
 	newlyReserved := take - preUsed
 	if newlyReserved > 0 {
-		granted, reserveErr := b.reserveUpToLocked(newlyReserved)
+		granted, reserveErr := b.reserveBodyGrowth(r.ctx, newlyReserved, served > 0)
 		if reserveErr != nil {
 			// No shared byte is available to authorize another read. Fail
 			// closed without inspecting or consuming the source: a one-byte
@@ -374,6 +381,47 @@ func (r *bodyBudgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// reserveBodyGrowth reserves growth for one body read. When the shared budget
+// is momentarily full because another reader is holding the last few bytes
+// (for example while it probes EOF), a reader that already owns budget bytes
+// waits briefly for a release instead of failing the request spuriously. The
+// wait is bounded and skipped when this budget owns every used byte, so a
+// single request can never deadlock on its own reservation.
+func (b *BodyBudget) reserveBodyGrowth(ctx context.Context, max int64, alreadyServed bool) (int64, error) {
+	granted, changed, err := b.reserveUpToLocked(max)
+	if err == nil || !alreadyServed || changed == nil || !b.hasOtherBudgetOwners() {
+		return granted, err
+	}
+	deadline := time.NewTimer(bodyBudgetGrowthWait)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-changed:
+		case <-deadline.C:
+			if granted, _, retryErr := b.reserveUpToLocked(max); retryErr == nil {
+				return granted, nil
+			}
+			return 0, err
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+		granted, changed, err = b.reserveUpToLocked(max)
+		if err == nil || changed == nil || !b.hasOtherBudgetOwners() {
+			return granted, err
+		}
+	}
+}
+
+func (b *BodyBudget) hasOtherBudgetOwners() bool {
+	if b == nil || b.budget == nil {
+		return false
+	}
+	b.mu.Lock()
+	reserved := b.reserved
+	b.mu.Unlock()
+	return b.budget.Used() > reserved
+}
+
 func (r *bodyBudgetReader) probeBodyEnd(endErr error) (int, error) {
 	var one [1]byte
 	for attempts := 0; attempts < 2; attempts++ {
@@ -414,21 +462,21 @@ func (b *BodyBudget) reserve(ctx context.Context, additional int64) error {
 // reserveUpToLocked reserves as much as the shared budget currently allows up
 // to max. This is used by body reads, which may make progress with a smaller
 // grant and release any short-read remainder immediately.
-func (b *BodyBudget) reserveUpToLocked(max int64) (int64, error) {
+func (b *BodyBudget) reserveUpToLocked(max int64) (int64, <-chan struct{}, error) {
 	if max <= 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		return 0, io.EOF
+		return 0, nil, io.EOF
 	}
 	limit, reserved := b.limit, b.reserved
 	if limit > 0 {
 		room := limit - reserved
 		if room <= 0 {
 			b.mu.Unlock()
-			return 0, ErrBodyBudgetExhausted
+			return 0, nil, ErrBodyBudgetExhausted
 		}
 		if max > room {
 			max = room
@@ -439,26 +487,26 @@ func (b *BodyBudget) reserveUpToLocked(max int64) (int64, error) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.closed {
-			return 0, io.EOF
+			return 0, nil, io.EOF
 		}
 		b.reserved += max
 		b.available += max
-		return max, nil
+		return max, nil, nil
 	}
-	granted, err := b.budget.tryReserveUpToBytes(max)
+	granted, changed, err := b.budget.tryReserveUpToBytes(max)
 	if err != nil {
-		return 0, err
+		return 0, changed, err
 	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		b.budget.release(granted)
-		return 0, io.EOF
+		return 0, nil, io.EOF
 	}
 	b.reserved += granted
 	b.available += granted
 	b.mu.Unlock()
-	return granted, nil
+	return granted, nil, nil
 }
 
 // reserveExactLocked reserves exactly additional bytes without waiting. The
