@@ -87,6 +87,7 @@ function WindowMeter({
 	      <Tooltip.Trigger className="block w-full min-w-0">
 	        <div className="w-full min-w-0 cursor-help">
 	          <Meter
+	            render={(props) => <div {...props} role="meter" />}
 	            className="account-meter account-meter--window w-full"
 	            color={color}
 	            size="md"
@@ -206,6 +207,7 @@ export function QuotaMeter({ quota, t, label, usedLabel, remainingLabel, addOnLa
       <Tooltip.Trigger>
         <div ref={rootRef} className="w-full cursor-help">
           <Meter
+            render={(props) => <div {...props} role="meter" />}
             className="account-meter w-full"
             color={color}
             size="md"
@@ -217,11 +219,11 @@ export function QuotaMeter({ quota, t, label, usedLabel, remainingLabel, addOnLa
 	          >
 	            <Meter.Output className="flex w-full items-baseline justify-between text-caption">
 	              <span className="text-body font-semibold leading-5 text-foreground tabular-nums">
-	                {quota.exceeded ? <span className="mr-1.5 text-danger">{exceededLabel}</span> : <span className="mr-1.5 text-caption font-normal text-muted">{remainingLabel}</span>}
+	                {quota.exceeded ? <span className="mr-1.5 text-(--danger-ink)">{exceededLabel}</span> : <span className="mr-1.5 text-caption font-normal text-muted">{remainingLabel}</span>}
 	                {remaining}
-	                <span className="ml-1 text-caption font-normal text-foreground/60">{unit}</span>
+	                <span className="ml-1 text-caption font-normal text-muted">{unit}</span>
 	              </span>
-	              {balanceOnly ? null : <span className="mono text-foreground/55">{used} · {Math.round(ratio * 100)}%</span>}
+	              {balanceOnly ? null : <span className="mono text-muted">{used} · {Math.round(ratio * 100)}%</span>}
 	            </Meter.Output>
 	            {balanceOnly ? null : (
 	              <Meter.Track>

@@ -146,7 +146,7 @@ export function ModelPoolPage() {
             <Table.ScrollContainer>
               <Table.Content aria-label={t('modelPoolTitle')}>
                 <Table.Header>
-                  <Table.Column>{t('modelPoolColName')}</Table.Column>
+                  <Table.Column isRowHeader>{t('modelPoolColName')}</Table.Column>
                   <Table.Column>{t('modelPoolColStrategy')}</Table.Column>
                   <Table.Column>{t('modelPoolColMembers')}</Table.Column>
                   <Table.Column>{t('modelPoolColFailover')}</Table.Column>

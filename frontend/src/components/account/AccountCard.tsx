@@ -737,12 +737,10 @@ export function AccountCard({
           </Tooltip>
         ) : null}
         <Dropdown>
-          <Dropdown.Trigger>
-            <Button isIconOnly size="sm" variant={cooldownsOpen ? 'secondary' : 'ghost'} isPending={busyKind === 'checkin' || busyKind === 'clear-cooldown'} aria-label={t('more')} className="relative">
-              <DotsThreeVertical size={16} />
-              {modelCooldowns.length ? <span className="absolute top-1 right-1 size-1.5 rounded-full bg-warning" aria-hidden /> : null}
-            </Button>
-          </Dropdown.Trigger>
+          <Button isIconOnly size="sm" variant={cooldownsOpen ? 'secondary' : 'ghost'} isPending={busyKind === 'checkin' || busyKind === 'clear-cooldown'} aria-label={t('more')} className="relative">
+            <DotsThreeVertical size={16} />
+            {modelCooldowns.length ? <span className="absolute top-1 right-1 size-1.5 rounded-full bg-warning" aria-hidden /> : null}
+          </Button>
           <Dropdown.Popover placement="bottom start">
             <Dropdown.Menu
               aria-label={t('more')}
