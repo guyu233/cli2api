@@ -272,7 +272,14 @@ func (h *Handler) handleResponsesStream(w http.ResponseWriter, r *http.Request, 
 	if relayErr == nil {
 		status = responsesRequestStatus(stats.FinishReason)
 	}
-	h.recordStreamDiagnostic(execution.RequestID, upstream.Response, execution.Started, stats, relayErr, r.Context().Err())
+	diagnosticErr := relayErr
+	// A native upstream failure has already supplied its own terminal event.
+	if relayErr != nil && !IsStreamClientDisconnect(relayErr) && !(upstream.NativeResponses && stats.FinishReason == "error") {
+		if writeErr := writeResponsesStreamError(writer, relayErr); writeErr != nil {
+			diagnosticErr = errors.Join(relayErr, writeErr)
+		}
+	}
+	h.recordStreamDiagnostic(execution.RequestID, upstream.Response, execution.Started, stats, diagnosticErr, r.Context().Err())
 	ttfb := streamTTFB(execution.Started, upstream.TTFBMs, stats)
 	logErr := relayErr
 	switch status {
@@ -300,11 +307,6 @@ func (h *Handler) handleResponsesStream(w http.ResponseWriter, r *http.Request, 
 	if relayErr == nil {
 		h.Executor.CommitSession(execution.Context, execution.Request, upstream.Routing, firstNonEmpty(upstream.PoolAccountID, upstream.AccountID))
 		return
-	}
-	// A native failure event was already relayed as the stream's terminal
-	// frame. Appending a second error event would contradict it.
-	if !IsStreamClientDisconnect(relayErr) && !(upstream.NativeResponses && stats.FinishReason == "error") {
-		_ = writeResponsesStreamError(writer, relayErr)
 	}
 	h.observeCompatibilityStreamFailure(r, execution, upstream, relayErr)
 }

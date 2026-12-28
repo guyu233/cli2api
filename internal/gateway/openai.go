@@ -434,8 +434,8 @@ func (h *Handler) recordStreamDiagnostic(requestID string, response *http.Respon
 		diagnostic.CancellationSource = "completed"
 	}
 	h.Recorder.StreamDiagnostic(diagnostic)
-	log.Printf("stream diagnostic request_id=%q upstream_status=%v events=%d bytes=%d upstream_done=%t gateway_synthesized_done=%t client_done=%t finish_reason=%q output=%t done_before_finish=%t terminal_write=%q cancel_source=%q relay_error=%q",
-		requestID, optionalInt(diagnostic.UpstreamStatus), stats.SSEEventCount, stats.BytesRead, stats.SawUpstreamDone, stats.GatewaySynthesizedDone, stats.SawDone,
+	log.Printf("stream diagnostic request_id=%q upstream_status=%v events=%d bytes=%d last_event=%q upstream_done=%t gateway_synthesized_done=%t client_done=%t finish_reason=%q output=%t done_before_finish=%t terminal_write=%q cancel_source=%q relay_error=%q",
+		requestID, optionalInt(diagnostic.UpstreamStatus), stats.SSEEventCount, stats.BytesRead, stats.LastEvent, stats.SawUpstreamDone, stats.GatewaySynthesizedDone, stats.SawDone,
 		stats.FinishReason, stats.SawOutput, stats.DoneBeforeFinish, streamTerminalWriteResult(relayErr), diagnostic.CancellationSource, diagnostic.RelayError)
 }
 
