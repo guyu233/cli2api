@@ -54,8 +54,9 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "invalid_request", readErr.Error())
 		return
 	}
-	if err := rejectUnsupportedMediaRequest(rawBody, "chat"); err != nil {
-		WriteCapabilityError(w, err)
+	fields, mediaErr := inspectCompatibilityMedia(rawBody, "chat")
+	if mediaErr != nil {
+		WriteCapabilityError(w, mediaErr)
 		return
 	}
 	// Exclusive IR ingress: wire unmarshal + DecodeChat ClientParams overlay.
@@ -65,7 +66,7 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if id := conversationIDFromRequest(r, rawBody); id != "" {
+	if id := conversationIDFromRequest(r, fields, len(rawBody)); id != "" {
 		r = r.WithContext(WithConversationID(r.Context(), id))
 	}
 	if len(req.Messages) == 0 {

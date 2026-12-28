@@ -54,11 +54,12 @@ func (h *Handler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "invalid_request", "request body too large")
 		return
 	}
-	if err := rejectUnsupportedMediaRequest(body, "responses"); err != nil {
-		WriteCapabilityError(w, err)
+	fields, mediaErr := inspectCompatibilityMedia(body, "responses")
+	if mediaErr != nil {
+		WriteCapabilityError(w, mediaErr)
 		return
 	}
-	if id := conversationIDFromRequest(r, body); id != "" {
+	if id := conversationIDFromRequest(r, fields, len(body)); id != "" {
 		r = r.WithContext(WithConversationID(r.Context(), id))
 	}
 	// Exclusive IR ingress: native validate + DecodeResponses overlay via Rebuild.
